@@ -6,12 +6,13 @@ import type {
   StudyQuestion,
   FsrsCardState,
   ReviewEvent,
+  StudyBookmarkRecord,
 } from '../../lib/study/types'
 import {
   ConcurrencyConflictError,
   type StudyRepositories,
 } from '../../lib/study/repositories'
-import { buildCardStateKey } from '../../lib/study/schemas'
+import { buildBookmarkKey, buildCardStateKey } from '../../lib/study/schemas'
 import {
   createInitialCardSnapshot,
   scheduleCardReview,
@@ -50,6 +51,22 @@ function createInMemoryRepos(): StudyRepositories {
   ])
   const cardStates = new Map<string, FsrsCardState>()
   const reviewEvents = new Map<string, ReviewEvent>()
+  const initialBookmarkKey = buildBookmarkKey(SYNTHETIC_USER.userId, SYNTHETIC_EXAM.examId)
+  const bookmarks = new Map<string, StudyBookmarkRecord>([
+    [
+      initialBookmarkKey,
+      {
+        bookmarkKey: initialBookmarkKey,
+        userId: SYNTHETIC_USER.userId,
+        examId: SYNTHETIC_EXAM.examId,
+        questionIds: [
+          SYNTHETIC_SINGLE_CHOICE_QUESTION.questionId,
+          SYNTHETIC_MULTI_SELECT_QUESTION.questionId,
+        ],
+        updatedAt: '2026-03-01T00:00:00.000Z',
+      },
+    ],
+  ])
 
   return {
     users: {
@@ -154,6 +171,21 @@ function createInMemoryRepos(): StudyRepositories {
         if (existing) return { event: existing, created: false }
         reviewEvents.set(event.eventId, { ...event })
         return { event, created: true }
+      },
+    },
+    bookmarks: {
+      async findByUserAndExam(userId, examId) {
+        const v = bookmarks.get(buildBookmarkKey(userId, examId))
+        return v ? { ...v, questionIds: [...v.questionIds] } : null
+      },
+      async listByUser(userId) {
+        return [...bookmarks.values()]
+          .filter((b) => b.userId === userId)
+          .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
+      },
+      async save(record) {
+        bookmarks.set(record.bookmarkKey, { ...record, questionIds: [...record.questionIds] })
+        return { ...record, questionIds: [...record.questionIds] }
       },
     },
   }

@@ -8,12 +8,16 @@ import {
 } from '../../../../../lib/study/auth/security'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
 import { stableIdSchema } from '../../../../../lib/study/schemas'
-import { revealRecallAnswer } from '../../../../../lib/study/services/recall-service'
+import {
+  RecallServiceError,
+  revealRecallAnswer,
+} from '../../../../../lib/study/services/recall-service'
 
 export const dynamic = 'force-dynamic'
 
 const revealBodySchema = z.object({
   questionId: stableIdSchema,
+  expectedUserId: stableIdSchema.optional(),
 })
 
 export async function POST(request: Request) {
@@ -40,14 +44,36 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid questionId' }, { status: 400, headers: NO_STORE_PRIVATE_HEADERS })
   }
 
+  if (parsed.data.expectedUserId && parsed.data.expectedUserId !== guard.user.userId) {
+    return NextResponse.json(
+      {
+        error: 'Signed-in account changed. Please refresh Active Recall.',
+        code: 'ACCOUNT_MISMATCH',
+      },
+      { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  }
+
   try {
     const repos = createNotionStudyRepositories()
-    const revealed = await revealRecallAnswer(parsed.data.questionId, repos)
+    const revealed = await revealRecallAnswer(parsed.data.questionId, repos, {
+      authenticatedUserId: guard.user.userId,
+      expectedUserId: parsed.data.expectedUserId,
+    })
     if (!revealed) {
       return NextResponse.json({ error: 'Question not found' }, { status: 404, headers: NO_STORE_PRIVATE_HEADERS })
     }
-    return NextResponse.json(revealed, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
-  } catch {
+    return NextResponse.json(
+      { ...revealed, userId: guard.user.userId },
+      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  } catch (err) {
+    if (err instanceof RecallServiceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
     return NextResponse.json(
       { error: 'Unable to reveal answer right now.' },
       { status: 503, headers: NO_STORE_PRIVATE_HEADERS }

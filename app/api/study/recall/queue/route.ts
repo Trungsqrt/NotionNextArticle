@@ -7,13 +7,18 @@ import {
   checkApiRateLimit,
 } from '../../../../../lib/study/auth/security'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
-import { getRecallQueue } from '../../../../../lib/study/services/recall-service'
+import { stableIdSchema } from '../../../../../lib/study/schemas'
+import {
+  RecallServiceError,
+  getRecallQueue,
+} from '../../../../../lib/study/services/recall-service'
 
 export const dynamic = 'force-dynamic'
 
 const recallQueuePostSchema = z.object({
   examId: z.string().trim().max(128).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  expectedUserId: stableIdSchema.optional(),
 })
 
 function logUnexpectedRecallQueueError(method: 'GET' | 'POST', err: unknown): void {
@@ -49,6 +54,27 @@ export async function GET(request: Request) {
   const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10)
   const limit = Number.isFinite(rawLimit) ? rawLimit : 20
 
+  let expectedUserId: string | undefined
+  if (searchParams.has('expectedUserId')) {
+    const parsedExpected = stableIdSchema.safeParse(searchParams.get('expectedUserId'))
+    if (!parsedExpected.success) {
+      return NextResponse.json(
+        { error: 'Invalid expectedUserId' },
+        { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
+    expectedUserId = parsedExpected.data
+    if (expectedUserId !== guard.user.userId) {
+      return NextResponse.json(
+        {
+          error: 'Signed-in account changed. Please refresh Active Recall.',
+          code: 'ACCOUNT_MISMATCH',
+        },
+        { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
+  }
+
   try {
     const repos = createNotionStudyRepositories()
     if (!repos.bookmarks) {
@@ -61,9 +87,19 @@ export async function GET(request: Request) {
     const queue = await getRecallQueue(guard.user.userId, repos, {
       examId,
       limit,
+      expectedUserId,
     })
-    return NextResponse.json(queue, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
+    return NextResponse.json(
+      { ...queue, userId: guard.user.userId },
+      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+    )
   } catch (err) {
+    if (err instanceof RecallServiceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
     logUnexpectedRecallQueueError('GET', err)
     return NextResponse.json(
       { error: 'Unable to load recall queue right now.' },
@@ -102,6 +138,16 @@ export async function POST(request: Request) {
     )
   }
 
+  if (parsed.data.expectedUserId && parsed.data.expectedUserId !== guard.user.userId) {
+    return NextResponse.json(
+      {
+        error: 'Signed-in account changed. Please refresh Active Recall.',
+        code: 'ACCOUNT_MISMATCH',
+      },
+      { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  }
+
   try {
     const repos = createNotionStudyRepositories()
     if (!repos.bookmarks) {
@@ -114,9 +160,19 @@ export async function POST(request: Request) {
     const queue = await getRecallQueue(guard.user.userId, repos, {
       examId: parsed.data.examId || undefined,
       limit: parsed.data.limit ?? 20,
+      expectedUserId: parsed.data.expectedUserId,
     })
-    return NextResponse.json(queue, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
+    return NextResponse.json(
+      { ...queue, userId: guard.user.userId },
+      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+    )
   } catch (err) {
+    if (err instanceof RecallServiceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
     logUnexpectedRecallQueueError('POST', err)
     return NextResponse.json(
       { error: 'Unable to load recall queue right now.' },

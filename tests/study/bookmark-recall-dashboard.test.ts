@@ -4,11 +4,12 @@ import type {
   ExamCollection,
   FsrsCardState,
   ReviewEvent,
+  StudyBookmarkRecord,
   StudyQuestion,
   StudyUser,
 } from '../../lib/study/types'
 import { ConcurrencyConflictError, type StudyRepositories } from '../../lib/study/repositories'
-import { buildCardStateKey } from '../../lib/study/schemas'
+import { buildBookmarkKey, buildCardStateKey } from '../../lib/study/schemas'
 import { getRecallQueue, submitRecallReview } from '../../lib/study/services/recall-service'
 import { getStudyDashboardCatalog } from '../../lib/study/services/dashboard-service'
 import {
@@ -112,6 +113,19 @@ function createMultiExamRepos(): {
   ])
   const cardStates = new Map<string, FsrsCardState>()
   const reviewEvents = new Map<string, ReviewEvent>()
+  const exam1BookmarkKey = buildBookmarkKey(SYNTHETIC_USER.userId, exam1.examId)
+  const bookmarks = new Map<string, StudyBookmarkRecord>([
+    [
+      exam1BookmarkKey,
+      {
+        bookmarkKey: exam1BookmarkKey,
+        userId: SYNTHETIC_USER.userId,
+        examId: exam1.examId,
+        questionIds: ['q-1', 'q-2', 'q-3', 'q-4'],
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+    ],
+  ])
 
   const counters = {
     examsListCalls: 0,
@@ -223,6 +237,21 @@ function createMultiExamRepos(): {
         if (existing) return { event: existing, created: false }
         reviewEvents.set(event.eventId, { ...event })
         return { event, created: true }
+      },
+    },
+    bookmarks: {
+      async findByUserAndExam(userId, examId) {
+        const v = bookmarks.get(buildBookmarkKey(userId, examId))
+        return v ? { ...v, questionIds: [...v.questionIds] } : null
+      },
+      async listByUser(userId) {
+        return [...bookmarks.values()]
+          .filter((b) => b.userId === userId)
+          .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
+      },
+      async save(record) {
+        bookmarks.set(record.bookmarkKey, { ...record, questionIds: [...record.questionIds] })
+        return { ...record, questionIds: [...record.questionIds] }
       },
     },
   }

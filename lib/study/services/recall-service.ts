@@ -3,31 +3,40 @@
  * ──────────────────────────────────────────────────────────────────────────
  * Coordinates due/new queue selection, explicit answer revelation, idempotent
  * review submission (`eventId`), optimistic concurrency checks (`expectedRevision`),
- * partial-failure reconciliation, and `ts-fsrs` scheduling.
+ * partial-failure reconciliation, server-authoritative bookmark/publication
+ * eligibility checks, cross-account protection (`expectedUserId`), and `ts-fsrs`
+ * scheduling.
  *
  * Persistence & Concurrency Architecture Note:
  * Notion does NOT provide native atomic compare-and-swap (CAS) or multi-database
- * ACID transactions. This service layers four safeguards:
- *   1. Distributed per-card lease lock via Upstash Redis (`SET NX PX` + Lua release)
- *      when `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN` are configured,
- *      paired with an in-process per-card mutex for local dev/single-instance runs.
+ * ACID transactions. This service layers five safeguards:
+ *   1. Shared distributed per-card lease lock (`withDistributedLock` ->
+ *      `study:lock:card:${userId}::${questionId}`) combining an in-process mutex
+ *      with an Upstash Redis lease, periodic Lua `PEXPIRE` heartbeat renewal,
+ *      pre-write `lease.assertValid()` checks, and fail-closed Redis handling.
  *   2. Append-first `ReviewEvent` (immutable source of truth for idempotency).
- *   3. `expectedRevision` + monotonic `updatedAt` checks (409 Conflict on mismatch;
- *      stale events are never allowed to overwrite newer card states).
- *   4. Indexed O(1) question-level recovery (`findLatestByUserAndQuestion`) and
- *      idempotent `reconcileCardStateForQuestion` — works for users with thousands
- *      of reviews without scanning review history on queue loads.
+ *   3. Pre-review reconciliation via indexed `findLatestByUserAndQuestion` for
+ *      both missing and stale `FsrsCardState` records under the same held lease.
+ *   4. `expectedRevision` + monotonic `updatedAt` checks (409 Conflict when
+ *      reconciliation or another tab advances the card's revision).
+ *   5. Server-authoritative published-question, published-exam, and bookmark
+ *      eligibility verification before accepting any new review.
  *
- * Important Limitation:
- * Redis lease locks + optimistic revision checks do NOT provide full ACID
- * atomicity across `ReviewEvent` and `FsrsCardState` if a lease expires mid-write
- * or a process crashes between the two Notion writes. For strict transactional
- * concurrency guarantees in multi-instance production, keep Notion as the Question
- * Bank backend and replace ONLY `FsrsCardStateRepository` + `ReviewEventRepository`
- * with a transactional SQL store (e.g., Postgres / Neon / Turso).
+ * Remaining Consistency Limitations:
+ * - Redis lease locks + pre-write ownership assertions do NOT provide full ACID
+ *   atomicity or fencing tokens in Notion across `ReviewEvent` and `FsrsCardState`.
+ *   A severe process stall between `lease.assertValid()` and Notion's HTTP commit,
+ *   or an uncertain HTTP timeout where Notion commits after the client disconnects,
+ *   relies on `eventId` idempotency and `findLatestByUserAndQuestion` reconciliation
+ *   on the next interaction.
+ * - Bookmark mutations lock per `(userId, examId)` while FSRS reviews lock per
+ *   `(userId, questionId)`. If a user unbookmarks a card concurrently right after
+ *   `submitRecallReview` verifies the bookmark and before `ReviewEvent` commits,
+ *   that in-flight review completes cleanly; this is benign because unbookmarking
+ *   intentionally preserves FSRS state and review history while excluding the card
+ *   from subsequent `getRecallQueue` loads.
  */
 
-import { randomUUID } from 'node:crypto'
 import type { StudyRepositories } from '../repositories'
 import { ConcurrencyConflictError } from '../repositories'
 import type {
@@ -39,12 +48,37 @@ import type {
 } from '../types'
 import { buildCardStateKey, toQuestionPrompt } from '../schemas'
 import {
+  withDistributedLock,
+  type DistributedLockLease,
+  type DistributedLockOptions,
+} from '../concurrency/distributed-lock'
+import {
   previewAllRatings,
   scheduleCardReview,
   type RatingPreviewMap,
 } from '../fsrs/scheduler'
 import type { OptionFeedbackItem } from './grading'
 import { listAllUserBookmarks } from './bookmark-service'
+
+export type RecallServiceErrorCode =
+  | 'ACCOUNT_MISMATCH'
+  | 'QUESTION_NOT_AVAILABLE'
+  | 'EXAM_NOT_AVAILABLE'
+  | 'QUESTION_NOT_BOOKMARKED'
+  | 'BOOKMARKS_NOT_CONFIGURED'
+  | 'BOOKMARK_STORAGE_UNAVAILABLE'
+
+export class RecallServiceError extends Error {
+  readonly status: number
+  readonly code: RecallServiceErrorCode
+
+  constructor(message: string, status: number, code: RecallServiceErrorCode) {
+    super(message)
+    this.name = 'RecallServiceError'
+    this.status = status
+    this.code = code
+  }
+}
 
 export class EventIdConflictError extends Error {
   readonly code = 'EVENT_ID_CONFLICT'
@@ -57,114 +91,38 @@ export class EventIdConflictError extends Error {
   }
 }
 
-// Per-card in-process async mutex to serialize concurrent submissions on one warm instance
-const cardLocks = new Map<string, Promise<unknown>>()
-
-async function withInProcessCardLock<T>(cardKey: string, task: () => Promise<T>): Promise<T> {
-  const prev = cardLocks.get(cardKey) || Promise.resolve()
-  const next = prev.then(task, task)
-  const cleanup = next.then(
-    () => {
-      if (cardLocks.get(cardKey) === cleanup) {
-        cardLocks.delete(cardKey)
-      }
-    },
-    () => {
-      if (cardLocks.get(cardKey) === cleanup) {
-        cardLocks.delete(cardKey)
-      }
-    }
-  )
-  cardLocks.set(cardKey, cleanup)
-  return next
-}
-
-function getUpstashLockConfig(): { url: string; token: string } | null {
-  const url = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '')
-  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim()
-  if (!url || !token) return null
-  return { url, token }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-const RELEASE_LOCK_LUA =
-  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end'
-
 /**
- * Acquires a best-effort distributed per-card lease lock in Upstash Redis when
- * configured, layered on top of the in-process per-card mutex. Throws
- * ConcurrencyConflictError if another instance holds the lock past the retry budget.
+ * Validates optional client-supplied `expectedUserId` against the authenticated
+ * server session user ID. Never uses `expectedUserId` as the authoritative identity.
+ * When `expectedUserId` is omitted (`undefined`), the request proceeds under
+ * `authenticatedUserId` for backward compatibility with server/CLI callers.
  */
-async function withCardLock<T>(cardKey: string, task: () => Promise<T>): Promise<T> {
-  return withInProcessCardLock(cardKey, async () => {
-    const upstash = getUpstashLockConfig()
-    if (!upstash) {
-      return task()
-    }
+export function verifyExpectedRecallUser(
+  authenticatedUserId: string,
+  expectedUserId?: string
+): void {
+  if (expectedUserId === undefined) return
+  if (typeof expectedUserId !== 'string' || expectedUserId.trim() !== authenticatedUserId) {
+    throw new RecallServiceError(
+      'Signed-in account changed. Please refresh Active Recall.',
+      403,
+      'ACCOUNT_MISMATCH'
+    )
+  }
+}
 
-    const lockKey = `study:lock:card:${cardKey}`
-    const lockToken = randomUUID()
-    const ttlMs = 10000
-    const maxAttempts = 5
-    let acquired = false
+function buildCardLockKey(cardKey: string): string {
+  return `study:lock:card:${cardKey}`
+}
 
-    let redisReachable = true
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        const res = await fetch(`${upstash.url}/pipeline`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${upstash.token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify([['SET', lockKey, lockToken, 'NX', 'PX', String(ttlMs)]]),
-          signal: AbortSignal.timeout(3000),
-        })
-        if (res.ok) {
-          const payload = (await res.json()) as Array<{ result?: unknown }>
-          if (payload?.[0]?.result === 'OK') {
-            acquired = true
-            break
-          }
-        } else {
-          redisReachable = false
-          break
-        }
-      } catch {
-        redisReachable = false
-        break
-      }
-      await sleep(50 * (attempt + 1))
-    }
-
-    if (!acquired && redisReachable) {
-      throw new ConcurrencyConflictError(cardKey, -1, -1)
-    }
-
-    try {
-      return await task()
-    } finally {
-      if (acquired) {
-        try {
-          await fetch(`${upstash.url}/pipeline`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${upstash.token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify([['EVAL', RELEASE_LOCK_LUA, '1', lockKey, lockToken]]),
-            signal: AbortSignal.timeout(3000),
-          })
-        } catch {
-          // Lease will expire automatically after ttlMs
-        }
-      }
-    }
-  })
+function doesCardMatchEventResult(state: FsrsCardState, event: ReviewEvent): boolean {
+  return (
+    state.updatedAt === event.reviewedAt &&
+    state.due === event.resultingState.due &&
+    state.card.reps === event.resultingState.reps &&
+    state.card.lapses === event.resultingState.lapses &&
+    state.card.state === event.resultingState.state
+  )
 }
 
 function isStateStaleRelativeToEvent(
@@ -175,7 +133,74 @@ function isStateStaleRelativeToEvent(
   const stateMs = Date.parse(state.updatedAt)
   const eventMs = Date.parse(event.reviewedAt)
   if (Number.isNaN(stateMs) || Number.isNaN(eventMs)) return false
-  return stateMs < eventMs
+  if (stateMs < eventMs) return true
+  if (stateMs > eventMs) return false
+  // Same-millisecond timestamp: only treat as stale if CardState does not yet
+  // reflect the event's resulting transition and has fewer completed reps.
+  return !doesCardMatchEventResult(state, event) && state.card.reps < event.resultingState.reps
+}
+
+async function saveReconciledCardStateUnderLease(params: {
+  cardKey: string
+  userId: string
+  questionId: string
+  existingState: FsrsCardState | null
+  authoritativeEvent: ReviewEvent
+  repos: StudyRepositories
+  lease: DistributedLockLease
+}): Promise<FsrsCardState> {
+  const { cardKey, userId, questionId, existingState, authoritativeEvent, repos, lease } = params
+  const baseRevision = existingState?.revision ?? 0
+  lease.assertValid()
+  return repos.cardStates.save(
+    {
+      stateKey: cardKey,
+      userId,
+      questionId,
+      card: authoritativeEvent.resultingState,
+      due: authoritativeEvent.resultingState.due,
+      lastReview: authoritativeEvent.resultingState.lastReview,
+      revision: baseRevision + 1,
+      schedulerVersion: authoritativeEvent.schedulerVersion,
+      parametersVersion: authoritativeEvent.parametersVersion,
+      updatedAt: authoritativeEvent.reviewedAt,
+    },
+    { expectedRevision: baseRevision }
+  )
+}
+
+async function reconcileCardStateUnderLease(
+  userId: string,
+  questionId: string,
+  repos: StudyRepositories,
+  lease: DistributedLockLease,
+  preloaded?: {
+    existingState: FsrsCardState | null
+    latestEvent: ReviewEvent | null
+  }
+): Promise<{ state: FsrsCardState | null; reconciled: boolean }> {
+  const cardKey = buildCardStateKey(userId, questionId)
+  const [existingState, latestEvent] = preloaded
+    ? [preloaded.existingState, preloaded.latestEvent]
+    : await Promise.all([
+        repos.cardStates.findByUserAndQuestion(userId, questionId),
+        repos.reviewEvents.findLatestByUserAndQuestion(userId, questionId),
+      ])
+
+  if (!latestEvent || !isStateStaleRelativeToEvent(existingState, latestEvent)) {
+    return { state: existingState, reconciled: false }
+  }
+
+  const reconciledState = await saveReconciledCardStateUnderLease({
+    cardKey,
+    userId,
+    questionId,
+    existingState,
+    authoritativeEvent: latestEvent,
+    repos,
+    lease,
+  })
+  return { state: reconciledState, reconciled: true }
 }
 
 /**
@@ -187,41 +212,15 @@ function isStateStaleRelativeToEvent(
 export async function reconcileCardStateForQuestion(
   userId: string,
   questionId: string,
-  repos: StudyRepositories
+  repos: StudyRepositories,
+  lockOptions?: DistributedLockOptions
 ): Promise<{ state: FsrsCardState | null; reconciled: boolean }> {
   const cardKey = buildCardStateKey(userId, questionId)
-  return withCardLock(cardKey, async () => {
-    const [existingState, latestEvent] = await Promise.all([
-      repos.cardStates.findByUserAndQuestion(userId, questionId),
-      repos.reviewEvents.findLatestByUserAndQuestion(userId, questionId),
-    ])
-
-    if (!latestEvent) {
-      return { state: existingState, reconciled: false }
-    }
-
-    if (!isStateStaleRelativeToEvent(existingState, latestEvent)) {
-      return { state: existingState, reconciled: false }
-    }
-
-    const baseRevision = existingState?.revision ?? 0
-    const reconciledState = await repos.cardStates.save(
-      {
-        stateKey: cardKey,
-        userId,
-        questionId,
-        card: latestEvent.resultingState,
-        due: latestEvent.resultingState.due,
-        lastReview: latestEvent.resultingState.lastReview,
-        revision: baseRevision + 1,
-        schedulerVersion: latestEvent.schedulerVersion,
-        parametersVersion: latestEvent.parametersVersion,
-        updatedAt: latestEvent.reviewedAt,
-      },
-      { expectedRevision: baseRevision }
-    )
-    return { state: reconciledState, reconciled: true }
-  })
+  return withDistributedLock(
+    buildCardLockKey(cardKey),
+    (lease) => reconcileCardStateUnderLease(userId, questionId, repos, lease),
+    lockOptions
+  )
 }
 
 export interface RecallQueueItem {
@@ -292,8 +291,10 @@ export async function getRecallQueue(
     limit?: number
     nowIso?: string
     bookmarkedQuestionIds?: readonly string[]
+    expectedUserId?: string
   }
 ): Promise<RecallQueueResponse> {
+  verifyExpectedRecallUser(userId, options?.expectedUserId)
   const nowIso = options?.nowIso || new Date().toISOString()
   const nowMs = Date.parse(nowIso)
   const limit = Math.min(Math.max(options?.limit ?? 20, 1), 100)
@@ -481,10 +482,21 @@ export async function getRecallQueue(
 
 export async function revealRecallAnswer(
   questionId: string,
-  repos: StudyRepositories
+  repos: StudyRepositories,
+  options?: {
+    authenticatedUserId?: string
+    expectedUserId?: string
+  }
 ): Promise<RevealedRecallAnswer | null> {
+  if (options?.authenticatedUserId !== undefined) {
+    verifyExpectedRecallUser(options.authenticatedUserId, options.expectedUserId)
+  }
+
   const question = await repos.questions.findByQuestionId(questionId)
   if (!question || question.status !== 'published') return null
+
+  const exam = await repos.exams.findByExamId(question.examId)
+  if (!exam || exam.status !== 'published') return null
 
   const optionFeedback: OptionFeedbackItem[] = question.options
     .filter((o) => typeof o.feedback === 'string' && o.feedback.trim().length > 0)
@@ -505,198 +517,237 @@ export async function submitRecallReview(
     rating: StudyRating
     eventId: string
     expectedRevision?: number
+    expectedUserId?: string
     nowIso?: string
+    lockOptions?: DistributedLockOptions
   },
   repos: StudyRepositories
 ): Promise<SubmitRecallReviewResult> {
+  verifyExpectedRecallUser(input.userId, input.expectedUserId)
+
   const cardKey = buildCardStateKey(input.userId, input.questionId)
-  return withCardLock(cardKey, async () => {
-    const nowIso = input.nowIso || new Date().toISOString()
+  return withDistributedLock(
+    buildCardLockKey(cardKey),
+    async (lease) => {
+      const nowIso = input.nowIso || new Date().toISOString()
 
-    // 1. Fetch existingEvent, question (usually <1ms from published cache), and storedState together
-    const [existingEvent, question, storedState] = await Promise.all([
-      repos.reviewEvents.findByEventId(input.eventId),
-      repos.questions.findByQuestionId(input.questionId),
-      repos.cardStates.findByUserAndQuestion(input.userId, input.questionId),
-    ])
-
-    if (existingEvent) {
-      if (existingEvent.userId !== input.userId) {
-        throw new EventIdConflictError(input.eventId, 'event belongs to another user')
-      }
-      if (
-        existingEvent.questionId !== input.questionId ||
-        existingEvent.rating !== input.rating
-      ) {
-        throw new EventIdConflictError(
-          input.eventId,
-          'eventId was already used for a different question or rating'
-        )
-      }
-
-      const [existingState, latestEvent] = await Promise.all([
-        existingEvent.questionId === input.questionId
-          ? Promise.resolve(storedState)
-          : repos.cardStates.findByUserAndQuestion(input.userId, existingEvent.questionId),
-        repos.reviewEvents.findLatestByUserAndQuestion(input.userId, existingEvent.questionId),
+      // 1. Read existingEvent, storedState, latestEvent (indexed pageSize=1), and question (warm cache)
+      //    together under the held card lease so both duplicate retries and stale/missing CardState
+      //    recovery execute without nested lock acquisition.
+      const [existingEvent, storedState, latestEvent, question] = await Promise.all([
+        repos.reviewEvents.findByEventId(input.eventId),
+        repos.cardStates.findByUserAndQuestion(input.userId, input.questionId),
+        repos.reviewEvents.findLatestByUserAndQuestion(input.userId, input.questionId),
+        repos.questions.findByQuestionId(input.questionId),
       ])
 
-      // Pick the newest authoritative event so a stale retry can NEVER overwrite a newer card state
-      const authoritativeEvent =
-        latestEvent && Date.parse(latestEvent.reviewedAt) >= Date.parse(existingEvent.reviewedAt)
-          ? latestEvent
-          : existingEvent
+      if (existingEvent) {
+        if (existingEvent.userId !== input.userId) {
+          throw new EventIdConflictError(input.eventId, 'event belongs to another user')
+        }
+        if (
+          existingEvent.questionId !== input.questionId ||
+          existingEvent.rating !== input.rating
+        ) {
+          throw new EventIdConflictError(
+            input.eventId,
+            'eventId was already used for a different question or rating'
+          )
+        }
 
-      if (isStateStaleRelativeToEvent(existingState, authoritativeEvent)) {
-        const baseRevision = existingState?.revision ?? 0
-        const reconciledState = await repos.cardStates.save(
-          {
-            stateKey: buildCardStateKey(input.userId, authoritativeEvent.questionId),
+        // Preserve idempotent recovery of previously accepted reviews even if the
+        // question was subsequently unbookmarked. Pick the newest authoritative event
+        // so a stale retry can NEVER overwrite a newer card state.
+        const authoritativeEvent =
+          latestEvent && Date.parse(latestEvent.reviewedAt) >= Date.parse(existingEvent.reviewedAt)
+            ? latestEvent
+            : existingEvent
+
+        if (isStateStaleRelativeToEvent(storedState, authoritativeEvent)) {
+          const reconciledState = await saveReconciledCardStateUnderLease({
+            cardKey,
             userId: input.userId,
             questionId: authoritativeEvent.questionId,
-            card: authoritativeEvent.resultingState,
-            due: authoritativeEvent.resultingState.due,
-            lastReview: authoritativeEvent.resultingState.lastReview,
-            revision: baseRevision + 1,
-            schedulerVersion: authoritativeEvent.schedulerVersion,
-            parametersVersion: authoritativeEvent.parametersVersion,
-            updatedAt: authoritativeEvent.reviewedAt,
-          },
-          { expectedRevision: baseRevision }
-        )
+            existingState: storedState,
+            authoritativeEvent,
+            repos,
+            lease,
+          })
+          return {
+            duplicate: false,
+            reconciled: true,
+            cardState: reconciledState,
+            event: existingEvent,
+            intervalLabel: '',
+          }
+        }
+
         return {
-          duplicate: false,
-          reconciled: true,
-          cardState: reconciledState,
+          duplicate: true,
+          reconciled: false,
+          cardState: storedState!,
           event: existingEvent,
           intervalLabel: '',
         }
       }
 
-      return {
-        duplicate: true,
-        reconciled: false,
-        cardState: existingState!,
-        event: existingEvent,
-        intervalLabel: '',
-      }
-    }
-
-    // 2. Verify question exists and is published
-    if (!question || question.status !== 'published') {
-      throw new Error('Question not found or unavailable')
-    }
-
-    // 3. Check optimistic concurrency & recover from latest question-level event if missing
-    const currentRevision = storedState?.revision ?? 0
-
-    if (
-      typeof input.expectedRevision === 'number' &&
-      input.expectedRevision !== currentRevision
-    ) {
-      throw new ConcurrencyConflictError(
-        cardKey,
-        input.expectedRevision,
-        currentRevision
-      )
-    }
-
-    // Prevent an older timestamp from overwriting a newer persisted card state
-    if (storedState && Date.parse(nowIso) < Date.parse(storedState.updatedAt)) {
-      throw new ConcurrencyConflictError(cardKey, currentRevision, currentRevision)
-    }
-
-    let previousCard = storedState?.card ?? null
-    if (!storedState) {
-      const latestEvent = await repos.reviewEvents.findLatestByUserAndQuestion(
+      // 2. Reconcile any missing or stale CardState from the latest committed ReviewEvent
+      //    BEFORE evaluating expectedRevision or computing a new FSRS transition.
+      const reconciliation = await reconcileCardStateUnderLease(
         input.userId,
-        input.questionId
+        input.questionId,
+        repos,
+        lease,
+        { existingState: storedState, latestEvent }
       )
-      if (latestEvent) {
-        if (Date.parse(nowIso) < Date.parse(latestEvent.reviewedAt)) {
-          throw new ConcurrencyConflictError(cardKey, currentRevision, currentRevision)
-        }
-        previousCard = latestEvent.resultingState
-      }
-    }
+      const effectiveState = reconciliation.state
+      const currentRevision = effectiveState?.revision ?? 0
 
-    // 4. Compute next FSRS-6 state using ts-fsrs
-    const scheduled = await scheduleCardReview({
-      cardId: input.questionId,
-      previous: previousCard,
-      rating: input.rating,
-      nowIso,
-    })
-
-    // 5. Append immutable ReviewEvent FIRST (append-only source of truth)
-    const reviewEvent: ReviewEvent = {
-      eventId: input.eventId,
-      userId: input.userId,
-      questionId: input.questionId,
-      reviewedAt: nowIso,
-      rating: input.rating,
-      previousState: scheduled.previous,
-      resultingState: scheduled.resulting,
-      schedulerVersion: scheduled.schedulerVersion,
-      parametersVersion: scheduled.parametersVersion,
-    }
-
-    // We already verified `existingEvent === null` inside `withCardLock`, so skip the redundant Notion query
-    const appended = await repos.reviewEvents.appendIfNotExists(reviewEvent, {
-      skipExistenceCheck: true,
-    })
-    if (!appended.created) {
+      // If reconciliation (or another tab/device) advanced the revision away from
+      // what the client expected, return a 409 conflict so the client refreshes
+      // rather than silently submitting a review against a different card state.
       if (
-        appended.event.userId !== input.userId ||
-        appended.event.questionId !== input.questionId ||
-        appended.event.rating !== input.rating
+        typeof input.expectedRevision === 'number' &&
+        input.expectedRevision !== currentRevision
       ) {
-        throw new EventIdConflictError(
-          input.eventId,
-          'concurrent submission reused eventId with different payload'
+        throw new ConcurrencyConflictError(
+          cardKey,
+          input.expectedRevision,
+          currentRevision
         )
       }
-      const latestState = await repos.cardStates.findByUserAndQuestion(
-        input.userId,
-        input.questionId
-      )
-      if (latestState && !isStateStaleRelativeToEvent(latestState, appended.event)) {
-        return {
-          duplicate: true,
-          reconciled: false,
-          cardState: latestState,
-          event: appended.event,
-          intervalLabel: '',
+
+      // Never allow an older review timestamp to overwrite a newer persisted card state
+      if (effectiveState && Date.parse(nowIso) < Date.parse(effectiveState.updatedAt)) {
+        throw new ConcurrencyConflictError(cardKey, currentRevision, currentRevision)
+      }
+
+      // 3. Enforce server-authoritative Active Recall eligibility before accepting a NEW review:
+      //    published question + published parent exam + active user bookmark.
+      if (!question || question.status !== 'published') {
+        throw new RecallServiceError(
+          'Question not found or unavailable.',
+          404,
+          'QUESTION_NOT_AVAILABLE'
+        )
+      }
+
+      const exam = await repos.exams.findByExamId(question.examId)
+      if (!exam || exam.status !== 'published') {
+        throw new RecallServiceError(
+          'Exam collection not found or unavailable.',
+          404,
+          'EXAM_NOT_AVAILABLE'
+        )
+      }
+
+      if (!repos.bookmarks) {
+        throw new RecallServiceError(
+          'Study Bookmarks database is not configured.',
+          503,
+          'BOOKMARKS_NOT_CONFIGURED'
+        )
+      }
+
+      let bookmarkRecord
+      try {
+        bookmarkRecord = await repos.bookmarks.findByUserAndExam(input.userId, question.examId)
+      } catch {
+        throw new RecallServiceError(
+          'Unable to verify bookmark status right now.',
+          503,
+          'BOOKMARK_STORAGE_UNAVAILABLE'
+        )
+      }
+
+      if (!bookmarkRecord || !bookmarkRecord.questionIds.includes(question.questionId)) {
+        throw new RecallServiceError(
+          'Question is not bookmarked for Active Recall.',
+          409,
+          'QUESTION_NOT_BOOKMARKED'
+        )
+      }
+
+      // 4. Compute next FSRS-6 state using ts-fsrs from the authoritative reconciled state
+      const scheduled = await scheduleCardReview({
+        cardId: input.questionId,
+        previous: effectiveState?.card ?? null,
+        rating: input.rating,
+        nowIso,
+      })
+
+      // 5. Verify lease validity and append immutable ReviewEvent FIRST
+      const reviewEvent: ReviewEvent = {
+        eventId: input.eventId,
+        userId: input.userId,
+        questionId: input.questionId,
+        reviewedAt: nowIso,
+        rating: input.rating,
+        previousState: scheduled.previous,
+        resultingState: scheduled.resulting,
+        schedulerVersion: scheduled.schedulerVersion,
+        parametersVersion: scheduled.parametersVersion,
+      }
+
+      lease.assertValid()
+      const appended = await repos.reviewEvents.appendIfNotExists(reviewEvent, {
+        skipExistenceCheck: true,
+      })
+      if (!appended.created) {
+        if (
+          appended.event.userId !== input.userId ||
+          appended.event.questionId !== input.questionId ||
+          appended.event.rating !== input.rating
+        ) {
+          throw new EventIdConflictError(
+            input.eventId,
+            'concurrent submission reused eventId with different payload'
+          )
+        }
+        const latestState = await repos.cardStates.findByUserAndQuestion(
+          input.userId,
+          input.questionId
+        )
+        if (latestState && !isStateStaleRelativeToEvent(latestState, appended.event)) {
+          return {
+            duplicate: true,
+            reconciled: false,
+            cardState: latestState,
+            event: appended.event,
+            intervalLabel: '',
+          }
         }
       }
-    }
 
-    // 6. Persist updated FSRS card state with incremented revision
-    const effectiveResulting = appended.event.resultingState
-    const effectiveReviewedAt = appended.event.reviewedAt
-    const nextCardState: FsrsCardState = {
-      stateKey: cardKey,
-      userId: input.userId,
-      questionId: input.questionId,
-      card: effectiveResulting,
-      due: effectiveResulting.due,
-      lastReview: effectiveResulting.lastReview,
-      revision: currentRevision + 1,
-      schedulerVersion: appended.event.schedulerVersion,
-      parametersVersion: appended.event.parametersVersion,
-      updatedAt: effectiveReviewedAt,
-    }
+      // 6. Verify lease validity and persist updated FSRS card state with incremented revision
+      const effectiveResulting = appended.event.resultingState
+      const effectiveReviewedAt = appended.event.reviewedAt
+      const nextCardState: FsrsCardState = {
+        stateKey: cardKey,
+        userId: input.userId,
+        questionId: input.questionId,
+        card: effectiveResulting,
+        due: effectiveResulting.due,
+        lastReview: effectiveResulting.lastReview,
+        revision: currentRevision + 1,
+        schedulerVersion: appended.event.schedulerVersion,
+        parametersVersion: appended.event.parametersVersion,
+        updatedAt: effectiveReviewedAt,
+      }
 
-    const savedState = await repos.cardStates.save(nextCardState, {
-      expectedRevision: currentRevision,
-    })
+      lease.assertValid()
+      const savedState = await repos.cardStates.save(nextCardState, {
+        expectedRevision: currentRevision,
+      })
 
-    return {
-      duplicate: !appended.created,
-      reconciled: !appended.created,
-      cardState: savedState,
-      event: appended.event,
-      intervalLabel: scheduled.intervalLabel,
-    }
-  })
+      return {
+        duplicate: !appended.created,
+        reconciled: reconciliation.reconciled || !appended.created,
+        cardState: savedState,
+        event: appended.event,
+        intervalLabel: scheduled.intervalLabel,
+      }
+    },
+    input.lockOptions
+  )
 }

@@ -103,6 +103,8 @@ export function useRecallSession({
   // Stable eventId per card view so accidental double-clicks or retries stay idempotent
   const currentEventIdRef = useRef<string>(generateEventId())
   const hasLoadedOnceRef = useRef(false)
+  const activeUserIdRef = useRef<string>(userId)
+  const accountMismatchRef = useRef(false)
   const queueAbortRef = useRef<AbortController | null>(null)
   const queueSeqRef = useRef(0)
   const actionAbortRef = useRef<AbortController | null>(null)
@@ -119,7 +121,57 @@ export function useRecallSession({
     retryBookmarkSync,
   } = useRecallBookmarks({ userId, examIdFilter })
 
+  const haltForAccountMismatch = useCallback((message?: string) => {
+    accountMismatchRef.current = true
+    queueAbortRef.current?.abort()
+    actionAbortRef.current?.abort()
+    queueSeqRef.current += 1
+    actionSeqRef.current += 1
+    revealLockRef.current = false
+    rateLockRef.current = false
+    hasLoadedOnceRef.current = false
+    setLoadingReveal(false)
+    setSubmittingRating(null)
+    setQueue([])
+    setCounts({ due: 0, newCards: 0, bookmarked: 0 })
+    setUpcomingReviews(EMPTY_UPCOMING)
+    setCurrentIdx(0)
+    setShowChoices(false)
+    setRevealed(null)
+    setQueueStatus('error')
+    setError(
+      message || 'Signed-in account changed in another tab. Reload the page to continue.'
+    )
+  }, [])
+
+  // Reset stale session state immediately if the server-rendered userId prop changes
+  useEffect(() => {
+    if (activeUserIdRef.current !== userId) {
+      activeUserIdRef.current = userId
+      accountMismatchRef.current = false
+      hasLoadedOnceRef.current = false
+      queueAbortRef.current?.abort()
+      actionAbortRef.current?.abort()
+      queueSeqRef.current += 1
+      actionSeqRef.current += 1
+      revealLockRef.current = false
+      rateLockRef.current = false
+      setQueue([])
+      setShowChoices(false)
+      setRevealed(null)
+      setError('')
+    }
+  }, [userId])
+
   const loadQueue = useCallback(async () => {
+    if (accountMismatchRef.current) {
+      // Avoid automatic retry loops with a stale userId prop; reload only on explicit user retry
+      if (typeof window !== 'undefined') {
+        window.location.reload()
+      }
+      return
+    }
+
     queueAbortRef.current?.abort()
     actionAbortRef.current?.abort()
     revealLockRef.current = false
@@ -130,6 +182,7 @@ export function useRecallSession({
     const controller = new AbortController()
     queueAbortRef.current = controller
     const seq = ++queueSeqRef.current
+    const requestUserId = userId
     const scopeFilter = examIdFilter || undefined
 
     // Discover & recover any persisted pending bookmark operations independently of the queue batch
@@ -143,16 +196,37 @@ export function useRecallSession({
     setError('')
 
     try {
-      const params = new URLSearchParams({ limit: String(fetchLimit) })
+      const params = new URLSearchParams({
+        limit: String(fetchLimit),
+        expectedUserId: requestUserId,
+      })
       if (examIdFilter) params.set('examId', examIdFilter)
       const res = await fetch(`/api/study/recall/queue?${params.toString()}`, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
       })
+
+      if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
+
+      if (res.status === 403) {
+        const errBody = (await res.json().catch(() => null)) as {
+          code?: string
+          error?: string
+        } | null
+        if (errBody?.code === 'ACCOUNT_MISMATCH') {
+          haltForAccountMismatch(errBody.error)
+          return
+        }
+      }
+
       if (!res.ok) throw new Error('Unable to load due recall cards.')
-      const rawData = (await res.json()) as RecallQueueResponse
-      if (seq !== queueSeqRef.current) return
+      const rawData = (await res.json()) as RecallQueueResponse & { userId?: string }
+      if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
+      if (rawData.userId !== undefined && rawData.userId !== requestUserId) {
+        haltForAccountMismatch()
+        return
+      }
 
       // Combine tracker exclusions (including removals confirmed after this GET started)
       // with any pending removals currently stored locally across relevant exams.
@@ -180,15 +254,23 @@ export function useRecallSession({
       currentEventIdRef.current = generateEventId()
       setQueueStatus('loaded')
     } catch (err) {
-      if (controller.signal.aborted || seq !== queueSeqRef.current) return
+      if (
+        controller.signal.aborted ||
+        seq !== queueSeqRef.current ||
+        activeUserIdRef.current !== requestUserId
+      ) {
+        return
+      }
       setError(err instanceof Error ? err.message : 'Failed to load recall queue.')
       setQueueStatus(hasLoadedOnceRef.current ? 'loaded' : 'error')
     }
   }, [
+    userId,
     examIdFilter,
     recoverPendingBookmarkOps,
     beginQueueRequest,
     getExcludedEntriesForRequest,
+    haltForAccountMismatch,
   ])
 
   useEffect(() => {
@@ -206,6 +288,7 @@ export function useRecallSession({
 
   const handleReveal = useCallback(async () => {
     if (
+      accountMismatchRef.current ||
       !currentItem ||
       revealed ||
       loadingReveal ||
@@ -221,6 +304,7 @@ export function useRecallSession({
     actionAbortRef.current = controller
     const seq = ++actionSeqRef.current
     const queueSeqAtStart = queueSeqRef.current
+    const requestUserId = userId
 
     setLoadingReveal(true)
     setError('')
@@ -229,19 +313,53 @@ export function useRecallSession({
       const res = await fetch('/api/study/recall/reveal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ questionId: currentItem.prompt.questionId }),
+        body: JSON.stringify({
+          questionId: currentItem.prompt.questionId,
+          expectedUserId: requestUserId,
+        }),
         signal: controller.signal,
       })
+
+      if (
+        seq !== actionSeqRef.current ||
+        queueSeqAtStart !== queueSeqRef.current ||
+        activeUserIdRef.current !== requestUserId
+      ) {
+        return
+      }
+
+      if (res.status === 403) {
+        const errBody = (await res.json().catch(() => null)) as {
+          code?: string
+          error?: string
+        } | null
+        if (errBody?.code === 'ACCOUNT_MISMATCH') {
+          haltForAccountMismatch(errBody.error)
+          return
+        }
+      }
+
       if (!res.ok) throw new Error('Unable to reveal answer right now.')
-      const data = (await res.json()) as RevealedRecallAnswer
-      if (seq !== actionSeqRef.current || queueSeqAtStart !== queueSeqRef.current) return
+      const data = (await res.json()) as RevealedRecallAnswer & { userId?: string }
+      if (
+        seq !== actionSeqRef.current ||
+        queueSeqAtStart !== queueSeqRef.current ||
+        activeUserIdRef.current !== requestUserId
+      ) {
+        return
+      }
+      if (data.userId !== undefined && data.userId !== requestUserId) {
+        haltForAccountMismatch()
+        return
+      }
       setRevealed(data)
       setShowChoices(true)
     } catch (err) {
       if (
         controller.signal.aborted ||
         seq !== actionSeqRef.current ||
-        queueSeqAtStart !== queueSeqRef.current
+        queueSeqAtStart !== queueSeqRef.current ||
+        activeUserIdRef.current !== requestUserId
       ) {
         return
       }
@@ -252,11 +370,12 @@ export function useRecallSession({
         setLoadingReveal(false)
       }
     }
-  }, [currentItem, revealed, loadingReveal, queueStatus])
+  }, [userId, currentItem, revealed, loadingReveal, queueStatus, haltForAccountMismatch])
 
   const handleRate = useCallback(
     async (rating: StudyRating) => {
       if (
+        accountMismatchRef.current ||
         !currentItem ||
         !revealed ||
         submittingRating ||
@@ -272,6 +391,7 @@ export function useRecallSession({
       actionAbortRef.current = controller
       const seq = ++actionSeqRef.current
       const queueSeqAtStart = queueSeqRef.current
+      const requestUserId = userId
 
       setSubmittingRating(rating)
       setError('')
@@ -285,15 +405,38 @@ export function useRecallSession({
             rating,
             eventId: currentEventIdRef.current,
             expectedRevision: currentItem.revision,
+            expectedUserId: requestUserId,
           }),
           signal: controller.signal,
         })
 
-        if (seq !== actionSeqRef.current || queueSeqAtStart !== queueSeqRef.current) return
+        if (
+          seq !== actionSeqRef.current ||
+          queueSeqAtStart !== queueSeqRef.current ||
+          activeUserIdRef.current !== requestUserId
+        ) {
+          return
+        }
+
+        if (res.status === 403) {
+          const errBody = (await res.json().catch(() => null)) as {
+            code?: string
+            error?: string
+          } | null
+          if (errBody?.code === 'ACCOUNT_MISMATCH') {
+            haltForAccountMismatch(errBody.error)
+            return
+          }
+        }
 
         if (res.status === 409) {
+          const conflictBody = (await res.json().catch(() => null)) as {
+            code?: string
+          } | null
           setError(
-            'This card was updated on another device or tab. Reloading the latest queue…'
+            conflictBody?.code === 'QUESTION_NOT_BOOKMARKED'
+              ? 'This question was removed from Active Recall on another device or tab. Reloading the latest queue…'
+              : 'This card was updated on another device or tab. Reloading the latest queue…'
           )
           rateLockRef.current = false
           setSubmittingRating(null)
@@ -303,6 +446,19 @@ export function useRecallSession({
 
         if (!res.ok) {
           throw new Error('Could not save your review. Please try again.')
+        }
+
+        const savedBody = (await res.json().catch(() => null)) as { userId?: string } | null
+        if (
+          seq !== actionSeqRef.current ||
+          queueSeqAtStart !== queueSeqRef.current ||
+          activeUserIdRef.current !== requestUserId
+        ) {
+          return
+        }
+        if (savedBody?.userId !== undefined && savedBody.userId !== requestUserId) {
+          haltForAccountMismatch()
+          return
         }
 
         const nextIdx = currentIdx + 1
@@ -329,7 +485,8 @@ export function useRecallSession({
         if (
           controller.signal.aborted ||
           seq !== actionSeqRef.current ||
-          queueSeqAtStart !== queueSeqRef.current
+          queueSeqAtStart !== queueSeqRef.current ||
+          activeUserIdRef.current !== requestUserId
         ) {
           return
         }
@@ -342,6 +499,7 @@ export function useRecallSession({
       }
     },
     [
+      userId,
       currentItem,
       currentIdx,
       queue.length,
@@ -349,11 +507,18 @@ export function useRecallSession({
       submittingRating,
       queueStatus,
       loadQueue,
+      haltForAccountMismatch,
     ]
   )
 
   const handleRemoveFromRecall = useCallback(() => {
-    if (!currentItem || submittingRating || rateLockRef.current || queueStatus === 'refreshing') {
+    if (
+      accountMismatchRef.current ||
+      !currentItem ||
+      submittingRating ||
+      rateLockRef.current ||
+      queueStatus === 'refreshing'
+    ) {
       return
     }
 
