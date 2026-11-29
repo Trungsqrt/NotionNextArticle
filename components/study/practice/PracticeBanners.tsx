@@ -2,6 +2,7 @@
 
 import type { PracticeError } from '../../../lib/study/practice-state'
 import type { PracticeCompletionSummary } from '../../../lib/study/practice-completion'
+import { LOCAL_STORAGE_WARNING_MESSAGE } from '../../../lib/study/local-progress'
 import { ZenPendingDot } from '../StudySkeletons'
 import type { LegacyBookmarkImportCandidate, PracticeFilter } from './types'
 
@@ -152,6 +153,31 @@ export function PracticeCompletionSyncNotice({ onRetry }: { onRetry: () => void 
         className="px-2 py-0.5 rounded-zen font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none"
       >
         Retry
+      </button>
+    </div>
+  )
+}
+
+export function LocalStorageWarningBanner({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-zen px-4 py-2.5 bg-rice-paper-50/90 dark:bg-tea-slate-200/70 border border-earth-rust/35 dark:border-rose-400/35 text-xs text-[#7A4932] dark:text-[#E2BBA2] flex flex-wrap items-center justify-between gap-3 animate-study-feedback"
+    >
+      <span className="inline-flex items-center gap-2 min-w-0">
+        <span
+          className="inline-block w-1.5 h-1.5 rounded-full bg-earth-rust shrink-0"
+          aria-hidden="true"
+        />
+        <span>{LOCAL_STORAGE_WARNING_MESSAGE}</span>
+      </span>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="px-2.5 py-1 rounded-zen font-medium bg-rice-paper-50 dark:bg-tea-slate-300/70 text-ink-700 dark:text-sage-100 border border-earth-rust/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none shrink-0"
+      >
+        Retry Save
       </button>
     </div>
   )

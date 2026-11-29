@@ -16,6 +16,7 @@ import {
   type RecallCounts,
   type RecallRemovalEntry,
 } from '../../../lib/study/recall-removal'
+import { getBrowserTimeZone } from '../../../lib/study/timezone'
 import { useRecallBookmarks } from './useRecallBookmarks'
 
 export type RecallQueueStatus = 'loading' | 'refreshing' | 'error' | 'loaded'
@@ -199,6 +200,7 @@ export function useRecallSession({
       const params = new URLSearchParams({
         limit: String(fetchLimit),
         expectedUserId: requestUserId,
+        timeZone: getBrowserTimeZone(),
       })
       if (examIdFilter) params.set('examId', examIdFilter)
       const res = await fetch(`/api/study/recall/queue?${params.toString()}`, {

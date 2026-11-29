@@ -59,6 +59,7 @@ import {
 } from '../fsrs/scheduler'
 import type { OptionFeedbackItem } from './grading'
 import { listAllUserBookmarks } from './bookmark-service'
+import { createUpcomingReviewBucketClassifier } from '../timezone'
 
 export type RecallServiceErrorCode =
   | 'ACCOUNT_MISMATCH'
@@ -292,6 +293,8 @@ export async function getRecallQueue(
     nowIso?: string
     bookmarkedQuestionIds?: readonly string[]
     expectedUserId?: string
+    /** Optional client IANA timezone for local calendar-day bucketing of upcomingReviews; defaults to UTC */
+    timeZone?: string
   }
 ): Promise<RecallQueueResponse> {
   verifyExpectedRecallUser(userId, options?.expectedUserId)
@@ -392,10 +395,10 @@ export async function getRecallQueue(
       : bookmarkedSet.has(q.questionId)
   )
 
-  const endOfTodayDate = new Date(nowMs)
-  endOfTodayDate.setUTCHours(23, 59, 59, 999)
-  const endOfTodayMs = endOfTodayDate.getTime()
-  const dayMs = 24 * 60 * 60 * 1000
+  const { classify: classifyDue } = createUpcomingReviewBucketClassifier(
+    nowMs,
+    options?.timeZone
+  )
 
   const dueEntries: Array<{ question: StudyQuestion; state: FsrsCardState; dueMs: number }> = []
   const newEntries: Array<{ question: StudyQuestion }> = []
@@ -407,18 +410,11 @@ export async function getRecallQueue(
     } else {
       const dueMs = Date.parse(st.due)
       if (!Number.isNaN(dueMs)) {
-        if (dueMs <= nowMs) {
+        const bucket = classifyDue(dueMs)
+        if (bucket === 'due') {
           dueEntries.push({ question: q, state: st, dueMs })
-        } else if (dueMs <= endOfTodayMs) {
-          upcomingReviews.laterToday += 1
-        } else if (dueMs <= endOfTodayMs + dayMs) {
-          upcomingReviews.tomorrow += 1
-        } else if (dueMs <= endOfTodayMs + 3 * dayMs) {
-          upcomingReviews.next3Days += 1
-        } else if (dueMs <= endOfTodayMs + 7 * dayMs) {
-          upcomingReviews.next7Days += 1
         } else {
-          upcomingReviews.later += 1
+          upcomingReviews[bucket] += 1
         }
       }
     }

@@ -3,6 +3,9 @@
  * ───────────────────────────────────────────────────────────────────────────────
  * Persists latest and best server-graded Mock Exam scores per `(userId, examId)`.
  * Never stores exam tokens, answer keys, or explanations.
+ *
+ * Persistence recovery is idempotent by `submittedAt`: retrying a save for the
+ * same server-graded attempt never double-counts `attemptsCount`.
  */
 
 import type { GradedExamResult } from '../services/exam-service'
@@ -33,6 +36,22 @@ export interface StoredExamSummaryV1 {
   bestScorePercent: number
   bestPassed: boolean
   attemptsCount: number
+}
+
+export type MockExamResultSummaryInput = Pick<
+  GradedExamResult,
+  | 'scorePercent'
+  | 'passed'
+  | 'correctCount'
+  | 'incorrectCount'
+  | 'skippedCount'
+  | 'totalQuestions'
+  | 'passThresholdPercent'
+>
+
+export interface SaveMockExamResultOutcome {
+  summary: StoredExamSummaryV1 | null
+  persisted: boolean
 }
 
 export function readMockExamSummary(
@@ -69,29 +88,28 @@ export function readMockExamSummary(
   }
 }
 
-export function recordMockExamResult(
+/**
+ * Persists a server-graded Mock Exam summary and reports whether the localStorage
+ * write succeeded (`persisted`). Retrying the same `submittedAt` timestamp is
+ * idempotent and will not duplicate `attemptsCount`.
+ */
+export function saveMockExamResult(
   userId: string,
   examId: string,
-  graded: Pick<
-    GradedExamResult,
-    | 'scorePercent'
-    | 'passed'
-    | 'correctCount'
-    | 'incorrectCount'
-    | 'skippedCount'
-    | 'totalQuestions'
-    | 'passThresholdPercent'
-  >,
+  graded: MockExamResultSummaryInput,
   storage: StorageLike | null = getDefaultStorage(),
   submittedAt: string = new Date().toISOString()
-): StoredExamSummaryV1 | null {
+): SaveMockExamResultOutcome {
   const cleanUser = normalizeId(userId)
   const cleanExam = normalizeId(examId)
-  if (!cleanUser || !cleanExam) return null
+  if (!cleanUser || !cleanExam) {
+    return { summary: null, persisted: false }
+  }
 
   const prev = readMockExamSummary(cleanUser, cleanExam, storage)
   const latestScore = clampInt(graded.scorePercent, 0, 100, 0)
   const bestScore = prev ? Math.max(prev.bestScorePercent, latestScore) : latestScore
+  const isDuplicateRecovery = Boolean(prev && prev.latestSubmittedAt === submittedAt)
 
   const next: StoredExamSummaryV1 = {
     version: STUDY_STORAGE_VERSION,
@@ -106,9 +124,20 @@ export function recordMockExamResult(
     latestSubmittedAt: submittedAt,
     bestScorePercent: bestScore,
     bestPassed: Boolean(prev?.bestPassed || graded.passed),
-    attemptsCount: (prev?.attemptsCount ?? 0) + 1,
+    attemptsCount: isDuplicateRecovery ? prev!.attemptsCount : (prev?.attemptsCount ?? 0) + 1,
   }
 
-  safeWriteJson(getExamSummaryStorageKey(cleanUser, cleanExam), next, storage)
-  return next
+  const persisted = safeWriteJson(getExamSummaryStorageKey(cleanUser, cleanExam), next, storage)
+  return { summary: next, persisted }
+}
+
+export function recordMockExamResult(
+  userId: string,
+  examId: string,
+  graded: MockExamResultSummaryInput,
+  storage: StorageLike | null = getDefaultStorage(),
+  submittedAt: string = new Date().toISOString()
+): StoredExamSummaryV1 | null {
+  const { summary, persisted } = saveMockExamResult(userId, examId, graded, storage, submittedAt)
+  return persisted ? summary : null
 }

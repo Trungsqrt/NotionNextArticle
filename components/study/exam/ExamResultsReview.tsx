@@ -5,6 +5,7 @@ import {
   formatOptionDisplayLabels,
   getOptionDisplayLabel,
 } from '../../../lib/study/exam-shuffle'
+import { LOCAL_STORAGE_WARNING_MESSAGE } from '../../../lib/study/local-progress'
 import StudyRichText from '../StudyRichText'
 import { StudyLink } from '../StudyNavigationContext'
 
@@ -35,6 +36,8 @@ function getReviewOptionStyle(isCorrectOpt: boolean, isWrongSelection: boolean):
 
 export interface ExamResultsReviewProps {
   result: GradedExamResult
+  storageWarning?: boolean
+  onRetrySaveResult?: () => void
   onRetake: () => void
 }
 
@@ -43,9 +46,38 @@ export interface ExamResultsReviewProps {
  * accuracy breakdown, and per-question detailed review preserving the exact
  * randomized question and option order from the exam session.
  */
-export function ExamResultsReview({ result, onRetake }: ExamResultsReviewProps) {
+export function ExamResultsReview({
+  result,
+  storageWarning = false,
+  onRetrySaveResult,
+  onRetake,
+}: ExamResultsReviewProps) {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8 animate-study-feedback">
+      {storageWarning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-zen px-4 py-3 bg-rice-paper-50/90 dark:bg-tea-slate-200/70 border border-earth-rust/35 dark:border-rose-400/35 text-xs text-[#7A4932] dark:text-[#E2BBA2] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <span
+              className="inline-block w-1.5 h-1.5 rounded-full bg-earth-rust shrink-0"
+              aria-hidden="true"
+            />
+            <span>{LOCAL_STORAGE_WARNING_MESSAGE}</span>
+          </span>
+          {onRetrySaveResult && (
+            <button
+              type="button"
+              onClick={onRetrySaveResult}
+              className="px-2.5 py-1 rounded-zen font-medium bg-rice-paper-50 dark:bg-tea-slate-300/70 text-ink-700 dark:text-sage-100 border border-earth-rust/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none shrink-0"
+            >
+              Retry Save
+            </button>
+          )}
+        </div>
+      )}
       <section className="rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>

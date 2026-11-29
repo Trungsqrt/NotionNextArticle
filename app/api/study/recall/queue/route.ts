@@ -8,6 +8,7 @@ import {
 } from '../../../../../lib/study/auth/security'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
 import { stableIdSchema } from '../../../../../lib/study/schemas'
+import { normalizeIanaTimeZone } from '../../../../../lib/study/timezone'
 import {
   RecallServiceError,
   getRecallQueue,
@@ -19,6 +20,7 @@ const recallQueuePostSchema = z.object({
   examId: z.string().trim().max(128).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   expectedUserId: stableIdSchema.optional(),
+  timeZone: z.string().trim().max(100).optional(),
 })
 
 function logUnexpectedRecallQueueError(method: 'GET' | 'POST', err: unknown): void {
@@ -53,6 +55,7 @@ export async function GET(request: Request) {
   const examId = searchParams.get('examId')?.trim() || undefined
   const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10)
   const limit = Number.isFinite(rawLimit) ? rawLimit : 20
+  const timeZone = normalizeIanaTimeZone(searchParams.get('timeZone'))
 
   let expectedUserId: string | undefined
   if (searchParams.has('expectedUserId')) {
@@ -88,6 +91,7 @@ export async function GET(request: Request) {
       examId,
       limit,
       expectedUserId,
+      timeZone,
     })
     return NextResponse.json(
       { ...queue, userId: guard.user.userId },
@@ -161,6 +165,7 @@ export async function POST(request: Request) {
       examId: parsed.data.examId || undefined,
       limit: parsed.data.limit ?? 20,
       expectedUserId: parsed.data.expectedUserId,
+      timeZone: normalizeIanaTimeZone(parsed.data.timeZone),
     })
     return NextResponse.json(
       { ...queue, userId: guard.user.userId },

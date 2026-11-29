@@ -171,6 +171,7 @@ export interface MockExamControllerState {
   submitErrorCode: ExamSubmitErrorCode | null
   canRetrySubmit: boolean
   deadlineReached: boolean
+  storageWarning: boolean
   currentIdx: number
   answers: Record<string, string[]>
   flagged: Record<string, boolean>
@@ -188,7 +189,11 @@ export interface MockExamControllerOptions {
   examId: string
   fetchImpl?: typeof fetch
   now?: () => number
-  onRecordResult?: (graded: GradedExamResult) => void
+  /**
+   * Persists the server-graded result locally. Returning `false` (or throwing)
+   * surfaces a non-blocking storage warning without discarding `result`.
+   */
+  onRecordResult?: (graded: GradedExamResult) => unknown
   onStateChange?: (state: MockExamControllerState) => void
 }
 
@@ -196,6 +201,7 @@ export interface MockExamController {
   getState: () => MockExamControllerState
   startExam: () => Promise<void>
   submitExam: () => Promise<void>
+  retrySaveResult: () => boolean
   syncClock: () => MockExamClockSyncResult
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   toggleFlag: (questionId: string) => void
@@ -215,6 +221,7 @@ function createInitialState(): MockExamControllerState {
     submitErrorCode: null,
     canRetrySubmit: false,
     deadlineReached: false,
+    storageWarning: false,
     currentIdx: 0,
     answers: {},
     flagged: {},
@@ -306,9 +313,19 @@ export function createMockExamController(
       const graded = (await res.json()) as GradedExamResult
       if (disposed || controller.signal.aborted || seqAtSubmit !== sessionSeq) return
 
-      onRecordResult?.(graded)
+      let persisted = true
+      if (onRecordResult) {
+        try {
+          persisted = onRecordResult(graded) !== false
+        } catch {
+          persisted = false
+        }
+      }
+
+      // Never discard a server-graded result when local persistence fails
       updateState({
         result: graded,
+        storageWarning: !persisted,
         error: '',
         submitErrorCode: null,
         canRetrySubmit: false,
@@ -402,6 +419,7 @@ export function createMockExamController(
       submitErrorCode: null,
       canRetrySubmit: false,
       deadlineReached: false,
+      storageWarning: false,
       currentIdx: 0,
       answers: {},
       flagged: {},
@@ -540,6 +558,22 @@ export function createMockExamController(
     updateState({ currentIdx: Math.min(total - 1, state.currentIdx + 1) })
   }
 
+  function retrySaveResult(): boolean {
+    if (disposed || !state.result) return false
+    let persisted = true
+    if (onRecordResult) {
+      try {
+        persisted = onRecordResult(state.result) !== false
+      } catch {
+        persisted = false
+      }
+    }
+    if (state.storageWarning !== !persisted) {
+      updateState({ storageWarning: !persisted })
+    }
+    return persisted
+  }
+
   function dispose(): void {
     disposed = true
     startAbort?.abort()
@@ -552,6 +586,7 @@ export function createMockExamController(
     getState: () => state,
     startExam,
     submitExam,
+    retrySaveResult,
     syncClock,
     toggleOption,
     toggleFlag,

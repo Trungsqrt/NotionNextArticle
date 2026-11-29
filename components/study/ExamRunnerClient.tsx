@@ -55,7 +55,14 @@ export default function ExamRunnerClient({
   }
 
   if (exam.result) {
-    return <ExamResultsReview result={exam.result} onRetake={exam.startExam} />
+    return (
+      <ExamResultsReview
+        result={exam.result}
+        storageWarning={exam.storageWarning}
+        onRetrySaveResult={exam.retrySaveResult}
+        onRetake={exam.startExam}
+      />
+    )
   }
 
   if (!exam.session || !exam.currentQuestion) {

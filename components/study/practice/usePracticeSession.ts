@@ -20,7 +20,9 @@ import {
 } from '../../../lib/study/practice-state'
 import {
   clearPracticeAttempt,
+  clearPracticeSummary,
   readPracticeAttempt,
+  reconcilePracticeAttemptWithQuestions,
   writePracticeAttempt,
   writePracticeSummary,
 } from '../../../lib/study/local-progress'
@@ -83,12 +85,14 @@ export interface PracticeSessionState {
   legacyImportCandidate: LegacyBookmarkImportCandidate | null
   importingLegacy: boolean
   legacyImportError: string | null
+  localStorageWarning: boolean
 
   // Actions
   selectExam: (examId: string) => void
   retryLoadActiveExam: () => void
   retryError: () => void
   dismissError: () => void
+  retryLocalSave: () => void
   selectFilter: (nextFilter: PracticeFilter) => void
   openSummary: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
@@ -111,8 +115,28 @@ export interface PracticeSessionState {
 }
 
 /**
+ * Builds a compact `questionId -> contentVersion` map for questions that have
+ * saved selections or checked results in the current Practice attempt.
+ */
+function buildQuestionVersionsMap(
+  questions: readonly StudyQuestionPrompt[],
+  checkedResults: Readonly<Record<string, boolean>>,
+  selections: Readonly<Record<string, string[]>>
+): Record<string, number> {
+  const versions: Record<string, number> = {}
+  for (const q of questions) {
+    if (q.questionId in checkedResults || (selections[q.questionId]?.length ?? 0) > 0) {
+      versions[q.questionId] = q.contentVersion
+    }
+  }
+  return versions
+}
+
+/**
  * Restores a locally persisted Practice attempt into component state without
- * ever reading answer keys or explanations from localStorage.
+ * ever reading answer keys or explanations from localStorage. Selectively
+ * invalidates only questions whose `contentVersion` changed, whose selected
+ * option IDs are no longer valid, or that were deleted from the exam.
  */
 function restoreLocalPracticeAttempt(
   userId: string,
@@ -122,55 +146,48 @@ function restoreLocalPracticeAttempt(
 ) {
   const questionById = new Map(questions.map((q) => [q.questionId, q]))
   const savedAttempt = readPracticeAttempt(userId, examId)
+  const reconciled = reconcilePracticeAttemptWithQuestions({
+    savedAttempt,
+    questions,
+    bookmarks: initialBookmarks,
+  })
 
-  const restoredSelections: Record<string, string[]> = {}
   const restoredResults: Record<string, PracticeResultEntry> = {}
-
-  if (savedAttempt) {
-    for (const [qId, opts] of Object.entries(savedAttempt.selections)) {
-      if (questionById.has(qId) && opts.length > 0) {
-        restoredSelections[qId] = opts
-      }
-    }
-    for (const [qId, isCorrect] of Object.entries(savedAttempt.checkedResults)) {
-      const q = questionById.get(qId)
-      if (!q) continue
-      restoredResults[qId] = {
-        questionId: qId,
-        questionType: q.questionType,
-        isCorrect,
-        isSkipped: false,
-        selectedOptionIds: restoredSelections[qId] || [],
-        correctOptionIds: [],
-        explanation: '',
-        optionFeedback: [],
-        restored: true,
-      }
+  for (const [qId, isCorrect] of Object.entries(reconciled.checkedResults)) {
+    const q = questionById.get(qId)
+    if (!q) continue
+    restoredResults[qId] = {
+      questionId: qId,
+      questionType: q.questionType,
+      isCorrect,
+      isSkipped: false,
+      selectedOptionIds: reconciled.selections[qId] || [],
+      correctOptionIds: [],
+      explanation: '',
+      optionFeedback: [],
+      restored: true,
     }
   }
 
-  const restoredFilter: PracticeFilter = savedAttempt?.filter || 'all'
-  const restoredFilteredLen = questions.filter((q) => {
-    if (restoredFilter === 'incorrect') return restoredResults[q.questionId]?.isCorrect === false
-    if (restoredFilter === 'bookmarked') return Boolean(initialBookmarks[q.questionId])
-    return true
-  }).length
-  const restoredIndex = savedAttempt
-    ? Math.min(savedAttempt.currentIndex, Math.max(0, restoredFilteredLen - 1))
-    : 0
-  const restoredSummary = computePracticeCompletionSummary(
-    questions,
-    restoredResults,
-    initialBookmarks
-  )
-  const restoredCompleted = Boolean(savedAttempt?.completed && restoredSummary.allGraded)
+  // If a previously saved attempt had stale/invalidated entries and nothing remains,
+  // remove the stale attempt key so Dashboard does not display outdated counts.
+  if (savedAttempt && reconciled.hadInvalidations && !reconciled.hasRemainingProgress) {
+    clearPracticeAttempt(userId, examId)
+  }
+
+  // If a previously completed Practice attempt is no longer complete because one
+  // or more questions changed or were added/removed, clear the stale completion
+  // summary so the changed exam is not falsely shown as Completed.
+  if (savedAttempt?.completed && !reconciled.completed && reconciled.hadInvalidations) {
+    clearPracticeSummary(userId, examId)
+  }
 
   return {
-    restoredSelections,
+    restoredSelections: reconciled.selections,
     restoredResults,
-    restoredFilter,
-    restoredIndex,
-    restoredCompleted,
+    restoredFilter: reconciled.filter,
+    restoredIndex: reconciled.currentIndex,
+    restoredCompleted: reconciled.completed,
   }
 }
 
@@ -201,9 +218,20 @@ export function usePracticeSession({
   const [results, setResults] = useState<Record<string, PracticeResultEntry>>({})
   const [checkingId, setCheckingId] = useState<string | null>(null)
   const [isCompleted, setIsCompleted] = useState(false)
+  const [localStorageWarning, setLocalStorageWarning] = useState(false)
 
   // Mirrors & monotonic concurrency guards preventing stale responses from
   // clobbering newer exam switches or Check Answer requests.
+  const pendingSummarySaveRef = useRef<{
+    examId: string
+    summary: {
+      totalQuestions: number
+      completedCount: number
+      correctCount: number
+      incorrectCount: number
+      accuracyPercent: number
+    }
+  } | null>(null)
   const activeExamIdRef = useRef(initialExamId)
   const pendingExamIdRef = useRef<string | null>(null)
   const lastHandledParamExamIdRef = useRef(paramExamId.trim())
@@ -221,6 +249,35 @@ export function usePracticeSession({
   }, [])
 
   const getCurrentSessionVersion = useCallback(() => sessionVersionRef.current, [])
+
+  const reportLocalPersistenceResult = useCallback((ok: boolean) => {
+    setLocalStorageWarning((prev) => (prev === !ok ? prev : !ok))
+  }, [])
+
+  const persistPracticeSummary = useCallback(
+    (
+      examId: string,
+      summaryData: {
+        totalQuestions: number
+        completedCount: number
+        correctCount: number
+        incorrectCount: number
+        accuracyPercent: number
+      }
+    ): boolean => {
+      const ok = writePracticeSummary(userId, examId, summaryData)
+      if (ok) {
+        if (pendingSummarySaveRef.current?.examId === examId) {
+          pendingSummarySaveRef.current = null
+        }
+      } else {
+        pendingSummarySaveRef.current = { examId, summary: summaryData }
+      }
+      reportLocalPersistenceResult(ok)
+      return ok
+    },
+    [userId, reportLocalPersistenceResult]
+  )
 
   const bookmarksApi = usePracticeBookmarks({
     userId,
@@ -385,14 +442,46 @@ export function usePracticeSession({
 
     if (!hasAnyProgress) return
 
-    writePracticeAttempt(userId, activeExamId, {
+    const questionVersions = buildQuestionVersionsMap(
+      payload.questions,
+      checkedResults,
+      selections
+    )
+
+    const attemptSaved = writePracticeAttempt(userId, activeExamId, {
       currentIndex,
       filter,
       checkedResults,
       selections,
+      questionVersions,
       completed: isCompleted,
     })
-  }, [userId, activeExamId, payload, fetchStatus, results, selections, currentIndex, filter, isCompleted])
+
+    if (!attemptSaved) {
+      reportLocalPersistenceResult(false)
+      return
+    }
+
+    // If a completion summary write failed earlier for this exam, retry it now that storage is writable
+    const pendingSummary = pendingSummarySaveRef.current
+    if (pendingSummary && pendingSummary.examId === activeExamId) {
+      persistPracticeSummary(activeExamId, pendingSummary.summary)
+    } else {
+      reportLocalPersistenceResult(true)
+    }
+  }, [
+    userId,
+    activeExamId,
+    payload,
+    fetchStatus,
+    results,
+    selections,
+    currentIndex,
+    filter,
+    isCompleted,
+    reportLocalPersistenceResult,
+    persistPracticeSummary,
+  ])
 
   // React only to external URL examId changes (direct links / navigation / history),
   // never overriding an intentional dropdown selection.
@@ -510,7 +599,7 @@ export function usePracticeSession({
             bookmarks
           )
           if (nextSummary.allGraded) {
-            writePracticeSummary(userId, activeExamIdRef.current, {
+            persistPracticeSummary(activeExamIdRef.current, {
               totalQuestions: nextSummary.totalQuestions,
               completedCount: nextSummary.completedCount,
               correctCount: nextSummary.correctCount,
@@ -540,7 +629,7 @@ export function usePracticeSession({
         }
       }
     },
-    [selections, results, bookmarks, checkingId, fetchStatus, userId]
+    [selections, results, bookmarks, checkingId, fetchStatus, persistPracticeSummary]
   )
 
   const retryError = useCallback(() => {
@@ -635,7 +724,7 @@ export function usePracticeSession({
   const finishPractice = useCallback(() => {
     if (!canFinishPractice) return
     if (activeExamIdRef.current && summary.allGraded) {
-      writePracticeSummary(userId, activeExamIdRef.current, {
+      persistPracticeSummary(activeExamIdRef.current, {
         totalQuestions: summary.totalQuestions,
         completedCount: summary.completedCount,
         correctCount: summary.correctCount,
@@ -644,7 +733,57 @@ export function usePracticeSession({
       })
     }
     setIsCompleted(true)
-  }, [canFinishPractice, userId, summary])
+  }, [canFinishPractice, persistPracticeSummary, summary])
+
+  const retryLocalSave = useCallback(() => {
+    const currentPayload = payloadRef.current
+    if (!currentPayload || currentPayload.exam.examId !== activeExamIdRef.current) return
+
+    const checkedResults: Record<string, boolean> = {}
+    for (const [qId, res] of Object.entries(results) as Array<[string, PracticeResultEntry]>) {
+      checkedResults[qId] = res.isCorrect
+    }
+    const questionVersions = buildQuestionVersionsMap(
+      currentPayload.questions,
+      checkedResults,
+      selections
+    )
+    const attemptOk = writePracticeAttempt(userId, activeExamIdRef.current, {
+      currentIndex,
+      filter,
+      checkedResults,
+      selections,
+      questionVersions,
+      completed: isCompleted,
+    })
+
+    if (!attemptOk) {
+      reportLocalPersistenceResult(false)
+      return
+    }
+
+    if (summary.allGraded) {
+      persistPracticeSummary(activeExamIdRef.current, {
+        totalQuestions: summary.totalQuestions,
+        completedCount: summary.completedCount,
+        correctCount: summary.correctCount,
+        incorrectCount: summary.incorrectCount,
+        accuracyPercent: summary.accuracyPercent,
+      })
+    } else {
+      reportLocalPersistenceResult(true)
+    }
+  }, [
+    userId,
+    results,
+    selections,
+    currentIndex,
+    filter,
+    isCompleted,
+    summary,
+    reportLocalPersistenceResult,
+    persistPracticeSummary,
+  ])
 
   const goToFirstUnanswered = useCallback(() => {
     if (summary.firstUnansweredIndex < 0 || isSwitching) return
@@ -725,10 +864,12 @@ export function usePracticeSession({
     legacyImportCandidate: bookmarksApi.legacyImportCandidate,
     importingLegacy: bookmarksApi.importingLegacy,
     legacyImportError: bookmarksApi.legacyImportError,
+    localStorageWarning,
     selectExam,
     retryLoadActiveExam,
     retryError,
     dismissError,
+    retryLocalSave,
     selectFilter,
     openSummary,
     toggleOption,

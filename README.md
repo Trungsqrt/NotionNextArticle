@@ -172,18 +172,23 @@ When a visitor opens an article (for example `/servicenow-handbook`), the reques
   - `usePracticeBookmarks.ts` delegates bookmark toggles to `lib/study/bookmark-sync.ts`.
   - `usePracticeKeyboardShortcuts.ts` handles keyboard navigation using `lib/study/keyboard.ts`.
 - Practice Mode **never mutates FSRS card state**; it is strictly for low-pressure learning.
+- **Question `Content Version` maintenance:** Local Practice attempts persist each answered question's `contentVersion` (and Mock Exam signed tokens capture `contentVersions` at exam start). When a question's `Content Version` changes in Notion, Practice Mode selectively invalidates only that question's saved selection/result while preserving unchanged questions, and Mock Exam grading refuses to grade an altered attempt with stale questions. **If you manually edit a published question's text, options, or correct answer in Notion, increment its `Content Version` number** so both Practice restoration and Mock Exam grading integrity detect the change. Legacy v1 local Practice attempts written before `questionVersions` existed remain compatible (validated for existing questions and valid option IDs without wiping valid progress).
 
 #### Mock Exam Mode
-- `components/study/ExamRunnerClient.tsx` delegates state to `components/study/exam/useMockExamSession.ts` and renders `ExamActiveView.tsx` (during the exam) and `ExamResultsReview.tsx` (after grading).
+- `components/study/ExamRunnerClient.tsx` delegates state to `components/study/exam/useMockExamSession.ts` (backed by `lib/study/exam-session.ts`) and renders `ExamActiveView.tsx` (during the exam) and `ExamResultsReview.tsx` (after grading).
 - `POST /api/study/exams/start` (`lib/study/services/exam-service.ts`) selects questions, shuffles question and option order safely (`lib/study/exam-shuffle.ts`, keeping order-dependent questions intact), and issues a signed exam token without sending correct answers to the browser.
-- `POST /api/study/exams/submit` verifies the signed exam token, grades answers server-side (`lib/study/services/grading.ts`), returns full explanations, and the client saves the latest/best summary to `lib/study/local-progress/mock-exam.ts`.
+- `POST /api/study/exams/submit` verifies the signed exam token, validates question existence, publication status, exam membership, and `contentVersion` against live Notion records, grades answers server-side (`lib/study/services/grading.ts`), returns full explanations, and the client saves the latest/best summary to `lib/study/local-progress/mock-exam.ts`.
 
 #### Active Recall & FSRS Scheduling
 - Only **bookmarked** questions enter Active Recall.
-- `components/study/RecallSessionClient.tsx` uses `components/study/recall/useRecallSession.ts` to fetch the queue from `GET /api/study/recall/queue` (`lib/study/services/recall-service.ts`), which loads bookmarked questions first, orders due cards before new cards, and tracks upcoming review dates.
+- `components/study/RecallSessionClient.tsx` uses `components/study/recall/useRecallSession.ts` to fetch the queue from `GET /api/study/recall/queue` (`lib/study/services/recall-service.ts`), which loads bookmarked questions first, orders due cards before new cards, and groups future **Upcoming Reviews** (`Later Today`, `Tomorrow`, `Next 3 Days`, `Next 7 Days`, `Later`) using the browser's IANA timezone (`Intl.DateTimeFormat().resolvedOptions().timeZone`, validated via `lib/study/timezone.ts` with safe fallback to `UTC` and DST-aware local calendar-day boundaries). All persisted FSRS timestamps and due dates remain UTC ISO-8601 strings.
 - Clicking reveal fetches the answer/explanation via `POST /api/study/recall/reveal`.
 - Submitting a rating (`Again`, `Hard`, `Good`, `Easy`) calls `POST /api/study/recall/review`, which acquires a per-card lock (`distributed-lock.ts`), computes the next schedule via `lib/study/fsrs/scheduler.ts` (`ts-fsrs`), writes an idempotent `ReviewEvent`, and saves `FsrsCardState` with optimistic revision concurrency.
 - Removing a bookmark from Active Recall (`useRecallBookmarks.ts` + `lib/study/recall-removal.ts`) excludes the card immediately without deleting its FSRS history—if re-bookmarked later, its FSRS state is reused.
+
+#### LocalStorage Persistence Limitations
+- Practice Mode attempts/summaries and Mock Exam score summaries are stored in browser `localStorage` scoped by `(userId, examId)` (device- and browser-specific; never synced across devices and never containing answer keys, explanations, or tokens).
+- If browser storage is unavailable, blocked (e.g., strict private mode), or exceeds quota, the UI surfaces a subtle non-blocking warning while preserving the active in-memory Practice session and any server-graded Mock Exam results, and clears the warning automatically once a subsequent save or **Retry Save** succeeds.
 
 #### Bookmark Synchronization Across Devices
 - `lib/study/bookmark-sync.ts` implements a non-blocking, coalescing sync controller: rapid clicks update the UI immediately, batch/coalesce pending add/remove changes into `POST /api/study/bookmarks` (`lib/study/services/bookmark-service.ts`), respect `Retry-After` headers, guard against stale `GET` responses overwriting newer saves, and persist failed operations to `lib/study/local-progress/pending-bookmarks.ts` so they can be retried after offline/error recovery.

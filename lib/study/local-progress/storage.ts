@@ -11,6 +11,8 @@ export const MAX_BOOKMARKS_PER_EXAM = 500
 export const MAX_ATTEMPT_QUESTIONS = 500
 export const MAX_OPTIONS_PER_QUESTION = 20
 export const MAX_ID_LENGTH = 128
+export const LOCAL_STORAGE_WARNING_MESSAGE =
+  'Your progress could not be saved on this device. You can continue studying, but refreshing or closing this page may lose unsaved progress.'
 
 export interface StorageLike {
   getItem(key: string): string | null

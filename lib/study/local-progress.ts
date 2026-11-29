@@ -18,6 +18,7 @@
 
 export {
   STUDY_STORAGE_VERSION,
+  LOCAL_STORAGE_WARNING_MESSAGE,
   getBookmarksStorageKey,
   getPendingBookmarkOpsStorageKey,
   getPracticeAttemptStorageKey,
@@ -51,15 +52,20 @@ export {
   clearPracticeAttempt,
   readPracticeSummary,
   writePracticeSummary,
+  clearPracticeSummary,
+  reconcilePracticeAttemptWithQuestions,
   type StoredPracticeFilter,
   type StoredPracticeAttemptV1,
   type StoredPracticeSummaryV1,
+  type ReconciledPracticeAttempt,
 } from './local-progress/practice'
 
 export {
   readMockExamSummary,
   recordMockExamResult,
+  saveMockExamResult,
   type StoredExamSummaryV1,
+  type SaveMockExamResultOutcome,
 } from './local-progress/mock-exam'
 
 export {

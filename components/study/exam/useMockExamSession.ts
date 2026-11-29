@@ -6,7 +6,7 @@ import type {
   GradedExamResult,
   StartedExamSession,
 } from '../../../lib/study/services/exam-service'
-import { recordMockExamResult } from '../../../lib/study/local-progress'
+import { saveMockExamResult } from '../../../lib/study/local-progress'
 import {
   createMockExamController,
   type ExamSubmitErrorCode,
@@ -28,6 +28,7 @@ export interface MockExamSessionState {
   submitErrorCode: ExamSubmitErrorCode | null
   canRetrySubmit: boolean
   deadlineReached: boolean
+  storageWarning: boolean
   currentIdx: number
   currentQuestion: StudyQuestionPrompt | null
   answers: Record<string, string[]>
@@ -40,6 +41,7 @@ export interface MockExamSessionState {
   // Actions
   startExam: () => Promise<void>
   handleSubmit: () => Promise<void>
+  retrySaveResult: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   toggleFlag: (questionId: string) => void
   selectQuestion: (index: number) => void
@@ -56,6 +58,7 @@ const INITIAL_UI_STATE: MockExamControllerState = {
   submitErrorCode: null,
   canRetrySubmit: false,
   deadlineReached: false,
+  storageWarning: false,
   currentIdx: 0,
   answers: {},
   flagged: {},
@@ -81,9 +84,9 @@ export function useMockExamSession({
   useEffect(() => {
     const controller = createMockExamController({
       examId,
-      onRecordResult: (graded) => {
-        recordMockExamResult(userIdRef.current, examId, graded)
-      },
+      onRecordResult: (graded) =>
+        saveMockExamResult(userIdRef.current, examId, graded, undefined, graded.submittedAt)
+          .persisted,
       onStateChange: (next) => {
         setState(next)
       },
@@ -155,6 +158,10 @@ export function useMockExamSession({
     await controllerRef.current?.submitExam()
   }, [])
 
+  const retrySaveResult = useCallback(() => {
+    controllerRef.current?.retrySaveResult()
+  }, [])
+
   const toggleOption = useCallback(
     (questionId: string, optionId: string, isMulti: boolean) => {
       controllerRef.current?.toggleOption(questionId, optionId, isMulti)
@@ -195,6 +202,7 @@ export function useMockExamSession({
     submitErrorCode: state.submitErrorCode,
     canRetrySubmit: state.canRetrySubmit,
     deadlineReached: state.deadlineReached,
+    storageWarning: state.storageWarning,
     currentIdx: state.currentIdx,
     currentQuestion,
     answers: state.answers,
@@ -205,6 +213,7 @@ export function useMockExamSession({
     canGoNext,
     startExam,
     handleSubmit,
+    retrySaveResult,
     toggleOption,
     toggleFlag,
     selectQuestion,

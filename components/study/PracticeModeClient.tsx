@@ -8,6 +8,7 @@ import PracticeCompletion from './PracticeCompletion'
 import PracticeExamSelector from './practice/PracticeExamSelector'
 import {
   LegacyBookmarkImportBanner,
+  LocalStorageWarningBanner,
   PracticeCompletionSyncNotice,
   PracticeErrorBanner,
   PracticeFilterBar,
@@ -119,6 +120,11 @@ export default function PracticeModeClient({
       {/* ── Bookmark Sync Warning on Completion Screen ── */}
       {session.isCompleted && session.bookmarkSync.status === 'not_synced' && (
         <PracticeCompletionSyncNotice onRetry={session.retryBookmarkSync} />
+      )}
+
+      {/* ── Non-blocking LocalStorage Persistence Warning ── */}
+      {session.localStorageWarning && (
+        <LocalStorageWarningBanner onRetry={session.retryLocalSave} />
       )}
 
       {/* ── Exam Load / Switch / Check Answer Error Banner ── */}
