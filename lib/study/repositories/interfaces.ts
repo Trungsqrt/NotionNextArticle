@@ -48,7 +48,10 @@ export interface StudyUserRepository {
 }
 
 export interface ExamCollectionRepository {
-  findByExamId(examId: string): Promise<ExamCollection | null>
+  findByExamId(
+    examId: string,
+    options?: { bypassCache?: boolean }
+  ): Promise<ExamCollection | null>
   list(options?: { status?: ExamCollectionStatus }): Promise<ExamCollection[]>
   upsert(exam: ExamCollection): Promise<ExamCollection>
 }
@@ -59,7 +62,10 @@ export interface QuestionBankRepository {
     examId: string,
     options?: { status?: QuestionStatus }
   ): Promise<StudyQuestion[]>
-  listByQuestionIds(questionIds: string[]): Promise<StudyQuestion[]>
+  listByQuestionIds(
+    questionIds: string[],
+    options?: { bypassCache?: boolean }
+  ): Promise<StudyQuestion[]>
   upsert(question: StudyQuestion): Promise<StudyQuestion>
 }
 

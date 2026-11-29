@@ -7,9 +7,9 @@
  */
 
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto'
-import type { StudyRepositories } from '../repositories'
-import type { ExamCollection, StudyQuestionPrompt } from '../types'
-import { toQuestionPrompt } from '../schemas'
+import { DataIntegrityError, type StudyRepositories } from '../repositories'
+import type { ExamCollection, StudyQuestion, StudyQuestionPrompt } from '../types'
+import { studyQuestionSchema, toQuestionPrompt } from '../schemas'
 import { gradeQuestionAnswer, type GradedQuestionResult } from './grading'
 import {
   fisherYatesShuffle,
@@ -22,12 +22,37 @@ import {
 export const DEFAULT_EXAM_DURATION_MINUTES = 90
 export const EXAM_PASS_THRESHOLD_PERCENT = 70
 
+export type ExamSubmissionErrorCode =
+  | 'EXAM_TOKEN_INVALID'
+  | 'EXAM_USER_MISMATCH'
+  | 'EXAM_EXPIRED'
+  | 'EXAM_UNAVAILABLE'
+  | 'EXAM_QUESTIONS_MISSING'
+  | 'EXAM_QUESTIONS_UNPUBLISHED'
+  | 'EXAM_QUESTIONS_MISMATCH'
+  | 'EXAM_QUESTIONS_CHANGED'
+  | 'EXAM_QUESTIONS_INVALID'
+
+export class ExamSubmissionError extends Error {
+  readonly code: ExamSubmissionErrorCode
+  readonly status: number
+
+  constructor(code: ExamSubmissionErrorCode, status: number, message: string) {
+    super(message)
+    this.name = 'ExamSubmissionError'
+    this.code = code
+    this.status = status
+  }
+}
+
 interface ExamTokenPayload {
   sub: string
   examId: string
   questionIds: string[]
   /** Per-question option ID order (parallel to `questionIds`) for consistent post-exam review */
   optionOrders?: string[][]
+  /** Per-question `contentVersion` captured at exam start (parallel to `questionIds`) */
+  contentVersions?: number[]
   iat: number
   exp: number
 }
@@ -104,11 +129,17 @@ function verifyExamToken(
     if (
       !parsed ||
       typeof parsed.sub !== 'string' ||
+      parsed.sub.trim().length === 0 ||
       typeof parsed.examId !== 'string' ||
+      parsed.examId.trim().length === 0 ||
       !Array.isArray(parsed.questionIds) ||
-      !parsed.questionIds.every((id) => typeof id === 'string') ||
+      parsed.questionIds.length === 0 ||
+      !parsed.questionIds.every((id) => typeof id === 'string' && id.trim().length > 0) ||
+      new Set(parsed.questionIds).size !== parsed.questionIds.length ||
       typeof parsed.iat !== 'number' ||
-      typeof parsed.exp !== 'number'
+      !Number.isFinite(parsed.iat) ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp)
     ) {
       return { ok: false, reason: 'malformed' }
     }
@@ -118,9 +149,21 @@ function verifyExamToken(
         parsed.optionOrders.length === parsed.questionIds.length &&
         parsed.optionOrders.every(
           (order) =>
-            Array.isArray(order) && order.every((optId) => typeof optId === 'string')
+            Array.isArray(order) &&
+            order.length > 0 &&
+            order.every((optId) => typeof optId === 'string' && optId.trim().length > 0) &&
+            new Set(order).size === order.length
         )
       if (!validOptionOrders) {
+        return { ok: false, reason: 'malformed' }
+      }
+    }
+    if (parsed.contentVersions !== undefined) {
+      const validContentVersions =
+        Array.isArray(parsed.contentVersions) &&
+        parsed.contentVersions.length === parsed.questionIds.length &&
+        parsed.contentVersions.every((ver) => typeof ver === 'number' && Number.isInteger(ver) && ver >= 1)
+      if (!validContentVersions) {
         return { ok: false, reason: 'malformed' }
       }
     }
@@ -128,6 +171,16 @@ function verifyExamToken(
   } catch {
     return { ok: false, reason: 'malformed' }
   }
+}
+
+function hasMatchingOptionIds(
+  question: StudyQuestion,
+  expectedOptionOrder: readonly string[]
+): boolean {
+  if (question.options.length !== expectedOptionOrder.length) return false
+  const expectedSet = new Set(expectedOptionOrder)
+  if (expectedSet.size !== question.options.length) return false
+  return question.options.every((opt) => expectedSet.has(opt.id))
 }
 
 export async function startExamSession(
@@ -151,12 +204,14 @@ export async function startExamSession(
   const rng = input.random ?? defaultCryptoRandom
   const shuffledQuestions = fisherYatesShuffle(questions, rng)
   const optionOrders: string[][] = []
+  const contentVersions: number[] = []
   const shuffledPrompts: StudyQuestionPrompt[] = shuffledQuestions.map((question) => {
     const prompt = toQuestionPrompt(question)
     const orderedOptions = shouldPreserveOptionOrder(question)
       ? [...prompt.options]
       : fisherYatesShuffle(prompt.options, rng)
     optionOrders.push(orderedOptions.map((opt) => opt.id))
+    contentVersions.push(question.contentVersion)
     return {
       ...prompt,
       options: orderedOptions,
@@ -177,6 +232,7 @@ export async function startExamSession(
       examId: exam.examId,
       questionIds: shuffledQuestions.map((q) => q.questionId),
       optionOrders,
+      contentVersions,
       iat: nowSec,
       exp: expSec,
     },
@@ -205,21 +261,123 @@ export async function submitExamSession(
 ): Promise<GradedExamResult> {
   const verified = verifyExamToken(input.examToken, input.sessionSecret)
   if (!verified.ok) {
-    throw new Error('Invalid exam session token')
+    throw new ExamSubmissionError('EXAM_TOKEN_INVALID', 400, 'Invalid exam session token')
   }
 
   const { payload } = verified
   if (payload.sub !== input.userId) {
-    throw new Error('Exam session belongs to another user')
+    throw new ExamSubmissionError(
+      'EXAM_USER_MISMATCH',
+      403,
+      'Exam session belongs to another user'
+    )
   }
 
   const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000)
   if (nowSec > payload.exp) {
-    throw new Error('Exam session has expired')
+    throw new ExamSubmissionError(
+      'EXAM_EXPIRED',
+      400,
+      'Exam session has expired past the submission grace period. Please start a new attempt.'
+    )
   }
 
-  const fetchedQuestions = await repos.questions.listByQuestionIds(payload.questionIds)
-  const byId = new Map(fetchedQuestions.map((q) => [q.questionId, q]))
+  let exam: ExamCollection | null
+  let fetchedQuestions: StudyQuestion[]
+  try {
+    ;[exam, fetchedQuestions] = await Promise.all([
+      repos.exams.findByExamId(payload.examId, { bypassCache: true }),
+      repos.questions.listByQuestionIds(payload.questionIds, { bypassCache: true }),
+    ])
+  } catch (err) {
+    if (err instanceof DataIntegrityError) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_INVALID',
+        409,
+        'One or more questions in this exam contain invalid data and cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+    throw err
+  }
+
+  if (!exam || exam.status !== 'published') {
+    throw new ExamSubmissionError(
+      'EXAM_UNAVAILABLE',
+      409,
+      'This exam collection is no longer published and cannot be graded. Please return to Mock Exams.'
+    )
+  }
+
+  const byId = new Map<string, StudyQuestion>()
+  for (const q of fetchedQuestions) {
+    if (byId.has(q.questionId)) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_INVALID',
+        409,
+        'Duplicate question records were found for this exam, so it cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+    byId.set(q.questionId, q)
+  }
+
+  // Validate every single question from the signed session before computing scores.
+  // Never silently skip missing, unpublished, moved, invalid, or modified questions.
+  const validatedQuestions: StudyQuestion[] = []
+  for (let i = 0; i < payload.questionIds.length; i++) {
+    const qId = payload.questionIds[i]
+    const q = byId.get(qId)
+    if (!q) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_MISSING',
+        409,
+        'Some questions from this exam session are no longer available, so the exam cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    if (!studyQuestionSchema.safeParse(q).success) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_INVALID',
+        409,
+        'One or more questions in this exam are invalid and cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    if (q.examId !== payload.examId) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_MISMATCH',
+        409,
+        'One or more questions no longer belong to this exam collection, so the exam cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    if (q.status !== 'published') {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_UNPUBLISHED',
+        409,
+        'One or more questions in this exam were unpublished or retired while your attempt was in progress, so it cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    const expectedVersion = payload.contentVersions?.[i]
+    if (expectedVersion !== undefined && q.contentVersion !== expectedVersion) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_CHANGED',
+        409,
+        'One or more questions were updated while your exam was in progress, so it cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    const sessionOptionOrder = payload.optionOrders?.[i]
+    if (sessionOptionOrder && !hasMatchingOptionIds(q, sessionOptionOrder)) {
+      throw new ExamSubmissionError(
+        'EXAM_QUESTIONS_CHANGED',
+        409,
+        'Answer options for one or more questions changed while your exam was in progress, so it cannot be graded reliably. Please start a new attempt.'
+      )
+    }
+
+    validatedQuestions.push(q)
+  }
 
   let correctCount = 0
   let incorrectCount = 0
@@ -227,10 +385,9 @@ export async function submitExamSession(
   const topicStats = new Map<string, { total: number; correct: number; incorrect: number; skipped: number }>()
   const reviewItems: ExamQuestionReviewItem[] = []
 
-  for (let i = 0; i < payload.questionIds.length; i++) {
-    const qId = payload.questionIds[i]
-    const q = byId.get(qId)
-    if (!q) continue
+  for (let i = 0; i < validatedQuestions.length; i++) {
+    const q = validatedQuestions[i]
+    const qId = q.questionId
 
     const selected = Array.isArray(input.answers?.[qId]) ? input.answers[qId] : []
     const graded = gradeQuestionAnswer(q, selected)
@@ -263,7 +420,7 @@ export async function submitExamSession(
     })
   }
 
-  const totalQuestions = reviewItems.length
+  const totalQuestions = payload.questionIds.length
   const scorePercent =
     totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0
 
