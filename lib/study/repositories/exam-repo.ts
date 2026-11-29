@@ -46,17 +46,29 @@ export function createNotionExamCollectionRepository(
   }
 
   return {
-    async findByExamId(examId: string): Promise<ExamCollection | null> {
+    async findByExamId(
+      examId: string,
+      options?: { bypassCache?: boolean }
+    ): Promise<ExamCollection | null> {
       const cleanId = examId.trim()
-      if (useCache) {
+      if (useCache && !options?.bypassCache) {
         const cached = getCachedPublishedExam(cleanId)
         if (cached) return cached
       }
       const page = await findPageByExamId(cleanId)
-      if (!page) return null
+      if (!page) {
+        if (useCache && options?.bypassCache) {
+          invalidateCachedExam(cleanId)
+        }
+        return null
+      }
       const mapped = mapNotionPageToExamCollection(page)
-      if (useCache && mapped.status === 'published') {
-        setCachedPublishedExam(mapped)
+      if (useCache) {
+        if (mapped.status === 'published') {
+          setCachedPublishedExam(mapped)
+        } else {
+          invalidateCachedExam(mapped.examId)
+        }
       }
       return mapped
     },

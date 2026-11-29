@@ -105,14 +105,18 @@ export function createNotionQuestionBankRepository(
       return mapped
     },
 
-    async listByQuestionIds(questionIds: string[]): Promise<StudyQuestion[]> {
+    async listByQuestionIds(
+      questionIds: string[],
+      options?: { bypassCache?: boolean }
+    ): Promise<StudyQuestion[]> {
       const uniqueIds = [...new Set(questionIds.map((id) => id.trim()).filter(Boolean))]
       if (uniqueIds.length === 0) return []
 
+      const bypassCache = Boolean(options?.bypassCache)
       const results: StudyQuestion[] = []
       const missingIds: string[] = []
 
-      if (useCache) {
+      if (useCache && !bypassCache) {
         for (const id of uniqueIds) {
           const cached = getCachedPublishedQuestion(id)
           if (cached) results.push(cached)
@@ -122,6 +126,7 @@ export function createNotionQuestionBankRepository(
         missingIds.push(...uniqueIds)
       }
 
+      const returnedIds = new Set<string>()
       for (let i = 0; i < missingIds.length; i += QUESTION_ID_QUERY_CHUNK_SIZE) {
         const slice = missingIds.slice(i, i + QUESTION_ID_QUERY_CHUNK_SIZE)
         const filter =
@@ -140,10 +145,23 @@ export function createNotionQuestionBankRepository(
         })
         for (const page of pages) {
           const mapped = mapNotionPageToStudyQuestion(page)
-          if (useCache && mapped.status === 'published') {
-            setCachedPublishedQuestion(mapped)
+          returnedIds.add(mapped.questionId)
+          if (useCache) {
+            if (mapped.status === 'published') {
+              setCachedPublishedQuestion(mapped)
+            } else {
+              invalidateCachedQuestion(mapped.questionId, mapped.examId)
+            }
           }
           results.push(mapped)
+        }
+      }
+
+      if (useCache && bypassCache) {
+        for (const id of missingIds) {
+          if (!returnedIds.has(id)) {
+            invalidateCachedQuestion(id)
+          }
         }
       }
 

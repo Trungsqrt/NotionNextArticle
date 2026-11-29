@@ -71,11 +71,14 @@ export default function ExamRunnerClient({
       flagged={exam.flagged}
       answeredTotal={exam.answeredTotal}
       remainingSeconds={exam.remainingSeconds}
+      deadlineReached={exam.deadlineReached}
       submitting={exam.submitting}
       error={exam.error}
+      canRetrySubmit={exam.canRetrySubmit}
       canGoPrevious={exam.canGoPrevious}
       canGoNext={exam.canGoNext}
       onSubmit={exam.handleSubmit}
+      onRetake={exam.startExam}
       onToggleOption={exam.toggleOption}
       onToggleFlag={exam.toggleFlag}
       onSelectQuestion={exam.selectQuestion}

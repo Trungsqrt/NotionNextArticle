@@ -7,6 +7,12 @@ import type {
   StartedExamSession,
 } from '../../../lib/study/services/exam-service'
 import { recordMockExamResult } from '../../../lib/study/local-progress'
+import {
+  createMockExamController,
+  type ExamSubmitErrorCode,
+  type MockExamController,
+  type MockExamControllerState,
+} from '../../../lib/study/exam-session'
 
 export interface UseMockExamSessionParams {
   examId: string
@@ -19,6 +25,9 @@ export interface MockExamSessionState {
   loading: boolean
   submitting: boolean
   error: string
+  submitErrorCode: ExamSubmitErrorCode | null
+  canRetrySubmit: boolean
+  deadlineReached: boolean
   currentIdx: number
   currentQuestion: StudyQuestionPrompt | null
   answers: Record<string, string[]>
@@ -38,204 +47,159 @@ export interface MockExamSessionState {
   goNext: () => void
 }
 
+const INITIAL_UI_STATE: MockExamControllerState = {
+  session: null,
+  result: null,
+  loading: true,
+  submitting: false,
+  error: '',
+  submitErrorCode: null,
+  canRetrySubmit: false,
+  deadlineReached: false,
+  currentIdx: 0,
+  answers: {},
+  flagged: {},
+  remainingSeconds: 0,
+}
+
 /**
  * Owns the Mock Exam client lifecycle: starting a randomized signed session,
- * running the countdown timer with automatic expiry submission, tracking answers
- * and flagged questions by stable internal option/question IDs, and submitting
- * to the server for grading and local summary recording.
+ * running an absolute-deadline countdown timer resilient to background tabs
+ * and sleep, triggering automatic expiry submission at most once, tracking
+ * answers and flagged questions by stable internal option/question IDs, and
+ * submitting to the server for grading and local summary recording.
  */
 export function useMockExamSession({
   examId,
   userId,
 }: UseMockExamSessionParams): MockExamSessionState {
-  const [session, setSession] = useState<StartedExamSession | null>(null)
-  const [result, setResult] = useState<GradedExamResult | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState('')
+  const [state, setState] = useState<MockExamControllerState>(INITIAL_UI_STATE)
+  const controllerRef = useRef<MockExamController | null>(null)
+  const userIdRef = useRef(userId)
+  userIdRef.current = userId
 
-  const [currentIdx, setCurrentIdx] = useState(0)
-  const [answers, setAnswers] = useState<Record<string, string[]>>({})
-  const [flagged, setFlagged] = useState<Record<string, boolean>>({})
-  const [remainingSeconds, setRemainingSeconds] = useState(0)
+  useEffect(() => {
+    const controller = createMockExamController({
+      examId,
+      onRecordResult: (graded) => {
+        recordMockExamResult(userIdRef.current, examId, graded)
+      },
+      onStateChange: (next) => {
+        setState(next)
+      },
+    })
+    controllerRef.current = controller
+    void controller.startExam()
 
-  const startAbortRef = useRef<AbortController | null>(null)
-  const startSeqRef = useRef(0)
-  const submitAbortRef = useRef<AbortController | null>(null)
-  const submitLockRef = useRef(false)
-
-  const startExam = useCallback(async () => {
-    startAbortRef.current?.abort()
-    submitAbortRef.current?.abort()
-    submitLockRef.current = false
-    setSubmitting(false)
-
-    const controller = new AbortController()
-    startAbortRef.current = controller
-    const seq = ++startSeqRef.current
-
-    setLoading(true)
-    setError('')
-    setResult(null)
-    setAnswers({})
-    setFlagged({})
-    setCurrentIdx(0)
-
-    try {
-      const res = await fetch('/api/study/exams/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId }),
-        signal: controller.signal,
-      })
-      if (!res.ok) throw new Error('Unable to start this exam collection.')
-      const started = (await res.json()) as StartedExamSession
-      if (seq !== startSeqRef.current) return
-      setSession(started)
-      const diffSec = Math.max(
-        0,
-        Math.floor((Date.parse(started.expiresAt) - Date.now()) / 1000)
-      )
-      setRemainingSeconds(diffSec)
-    } catch (err) {
-      if (controller.signal.aborted || seq !== startSeqRef.current) return
-      setError(err instanceof Error ? err.message : 'Failed to start exam.')
-    } finally {
-      if (seq === startSeqRef.current) {
-        setLoading(false)
+    return () => {
+      controller.dispose()
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
       }
     }
   }, [examId])
 
+  // Absolute-deadline countdown timer + tab visibility / device wake resync
+  const activeSessionToken = state.session?.examToken ?? null
+  const hasResult = Boolean(state.result)
   useEffect(() => {
-    startExam()
-    return () => {
-      startAbortRef.current?.abort()
-      submitAbortRef.current?.abort()
-      startSeqRef.current += 1
-    }
-  }, [startExam])
+    if (!activeSessionToken || hasResult) return
+    const controller = controllerRef.current
+    if (!controller) return
 
-  const handleSubmit = useCallback(async () => {
-    if (!session || submitting || submitLockRef.current || result) return
+    let intervalId: ReturnType<typeof setInterval> | null = null
 
-    submitLockRef.current = true
-    submitAbortRef.current?.abort()
-    const controller = new AbortController()
-    submitAbortRef.current = controller
-    const startSeqAtSubmit = startSeqRef.current
-
-    setSubmitting(true)
-    setError('')
-
-    try {
-      const res = await fetch('/api/study/exams/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          examToken: session.examToken,
-          answers,
-        }),
-        signal: controller.signal,
-      })
-      if (!res.ok) throw new Error('Unable to grade exam right now.')
-      const graded = (await res.json()) as GradedExamResult
-      if (startSeqAtSubmit !== startSeqRef.current) return
-      recordMockExamResult(userId, examId, graded)
-      setResult(graded)
-    } catch (err) {
-      if (controller.signal.aborted || startSeqAtSubmit !== startSeqRef.current) return
-      setError(err instanceof Error ? err.message : 'Failed to submit exam.')
-    } finally {
-      if (startSeqAtSubmit === startSeqRef.current) {
-        submitLockRef.current = false
-        setSubmitting(false)
+    const stopInterval = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId)
+        intervalId = null
       }
     }
-  }, [session, submitting, result, answers, userId, examId])
 
-  // Countdown timer
-  useEffect(() => {
-    if (!session || result) return
-    const id = setInterval(() => {
-      setRemainingSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(id)
-          return 0
-        }
-        return prev - 1
-      })
-    }, 1000)
-    return () => clearInterval(id)
-  }, [session, result])
-
-  // Auto-submit when timer hits zero
-  useEffect(() => {
-    if (session && !result && remainingSeconds === 0 && !submitting && !submitLockRef.current) {
-      handleSubmit()
+    const resync = () => {
+      const outcome = controller.syncClock()
+      if (outcome.shouldStopTimer) {
+        stopInterval()
+      }
     }
-  }, [session, result, remainingSeconds, submitting, handleSubmit])
 
-  const totalQuestions = session?.questions.length ?? 0
-  const canGoPrevious = Boolean(session && !submitting && currentIdx > 0)
-  const canGoNext = Boolean(session && !submitting && currentIdx < totalQuestions - 1)
+    // Immediate sync on mount/session activation
+    const initial = controller.syncClock()
+    if (!initial.shouldStopTimer) {
+      intervalId = setInterval(resync, 1000)
+    }
 
-  const goPrevious = useCallback(() => {
-    if (!canGoPrevious) return
-    setCurrentIdx((i) => Math.max(0, i - 1))
-  }, [canGoPrevious])
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        resync()
+      }
+    }
 
-  const goNext = useCallback(() => {
-    if (!canGoNext) return
-    setCurrentIdx((i) => Math.min(totalQuestions - 1, i + 1))
-  }, [canGoNext, totalQuestions])
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('focus', resync)
+    window.addEventListener('pageshow', resync)
 
-  const selectQuestion = useCallback(
-    (index: number) => {
-      if (submitting) return
-      setCurrentIdx(index)
-    },
-    [submitting]
-  )
+    return () => {
+      stopInterval()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', resync)
+      window.removeEventListener('pageshow', resync)
+    }
+  }, [activeSessionToken, hasResult])
+
+  const startExam = useCallback(async () => {
+    await controllerRef.current?.startExam()
+  }, [])
+
+  const handleSubmit = useCallback(async () => {
+    await controllerRef.current?.submitExam()
+  }, [])
 
   const toggleOption = useCallback(
     (questionId: string, optionId: string, isMulti: boolean) => {
-      if (submitting) return
-      setAnswers((prev) => {
-        const curr = prev[questionId] || []
-        if (!isMulti) return { ...prev, [questionId]: [optionId] }
-        const exists = curr.includes(optionId)
-        return {
-          ...prev,
-          [questionId]: exists ? curr.filter((id) => id !== optionId) : [...curr, optionId],
-        }
-      })
+      controllerRef.current?.toggleOption(questionId, optionId, isMulti)
     },
-    [submitting]
+    []
   )
 
-  const toggleFlag = useCallback(
-    (questionId: string) => {
-      if (submitting) return
-      setFlagged((prev) => ({ ...prev, [questionId]: !prev[questionId] }))
-    },
-    [submitting]
-  )
+  const toggleFlag = useCallback((questionId: string) => {
+    controllerRef.current?.toggleFlag(questionId)
+  }, [])
 
-  const currentQuestion = session?.questions[currentIdx] ?? null
-  const answeredTotal = Object.values(answers).filter((a) => a.length > 0).length
+  const selectQuestion = useCallback((index: number) => {
+    controllerRef.current?.selectQuestion(index)
+  }, [])
+
+  const goPrevious = useCallback(() => {
+    controllerRef.current?.goPrevious()
+  }, [])
+
+  const goNext = useCallback(() => {
+    controllerRef.current?.goNext()
+  }, [])
+
+  const totalQuestions = state.session?.questions.length ?? 0
+  const canGoPrevious = Boolean(state.session && !state.submitting && state.currentIdx > 0)
+  const canGoNext = Boolean(
+    state.session && !state.submitting && state.currentIdx < totalQuestions - 1
+  )
+  const currentQuestion = state.session?.questions[state.currentIdx] ?? null
+  const answeredTotal = Object.values(state.answers).filter((a) => a.length > 0).length
 
   return {
-    session,
-    result,
-    loading,
-    submitting,
-    error,
-    currentIdx,
+    session: state.session,
+    result: state.result,
+    loading: state.loading,
+    submitting: state.submitting,
+    error: state.error,
+    submitErrorCode: state.submitErrorCode,
+    canRetrySubmit: state.canRetrySubmit,
+    deadlineReached: state.deadlineReached,
+    currentIdx: state.currentIdx,
     currentQuestion,
-    answers,
-    flagged,
-    remainingSeconds,
+    answers: state.answers,
+    flagged: state.flagged,
+    remainingSeconds: state.remainingSeconds,
     answeredTotal,
     canGoPrevious,
     canGoNext,

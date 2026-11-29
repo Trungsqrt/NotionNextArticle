@@ -21,11 +21,14 @@ export interface ExamActiveViewProps {
   flagged: Record<string, boolean>
   answeredTotal: number
   remainingSeconds: number
+  deadlineReached: boolean
   submitting: boolean
   error: string
+  canRetrySubmit: boolean
   canGoPrevious: boolean
   canGoNext: boolean
   onSubmit: () => void
+  onRetake: () => void
   onToggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   onToggleFlag: (questionId: string) => void
   onSelectQuestion: (index: number) => void
@@ -46,17 +49,23 @@ export function ExamActiveView({
   flagged,
   answeredTotal,
   remainingSeconds,
+  deadlineReached,
   submitting,
   error,
+  canRetrySubmit,
   canGoPrevious,
   canGoNext,
   onSubmit,
+  onRetake,
   onToggleOption,
   onToggleFlag,
   onSelectQuestion,
   onPrevious,
   onNext,
 }: ExamActiveViewProps) {
+  const answersLocked = submitting || deadlineReached
+  const terminalSubmitError = Boolean(error && !canRetrySubmit)
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-study-feedback">
       {/* ── Exam Top Bar ── */}
@@ -66,7 +75,10 @@ export function ExamActiveView({
             {session.exam.title}
           </h1>
           <p className="text-xs text-ink-400 dark:text-sage-500 mt-1 mb-0">
-            Answered {answeredTotal} / {session.questions.length} · Answers are graded server-side upon submission.
+            Answered {answeredTotal} / {session.questions.length} ·{' '}
+            {deadlineReached
+              ? 'Time is up — answers are locked awaiting submission.'
+              : 'Answers are graded server-side upon submission.'}
           </p>
         </div>
 
@@ -79,7 +91,7 @@ export function ExamActiveView({
           </div>
           <button
             type="button"
-            disabled={submitting}
+            disabled={submitting || terminalSubmitError}
             aria-busy={submitting || undefined}
             onClick={onSubmit}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-xs font-medium bg-matcha-500 hover:bg-matcha-600 text-white disabled:opacity-60 transition-colors duration-150 motion-reduce:transition-none"
@@ -96,14 +108,25 @@ export function ExamActiveView({
           className="rounded-zen px-4 py-3 bg-rose-50/80 dark:bg-rose-950/30 border border-earth-rust/40 dark:border-rose-400/40 text-sm text-earth-rust dark:text-rose-200 flex items-center justify-between gap-3"
         >
           <span>{error}</span>
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={submitting}
-            className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
-          >
-            Retry Submit
-          </button>
+          {canRetrySubmit ? (
+            <button
+              type="button"
+              onClick={onSubmit}
+              disabled={submitting}
+              className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
+            >
+              Retry Submit
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onRetake}
+              disabled={submitting}
+              className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
+            >
+              Start New Exam
+            </button>
+          )}
         </div>
       )}
 
@@ -124,7 +147,7 @@ export function ExamActiveView({
             </span>
             <button
               type="button"
-              disabled={submitting}
+              disabled={answersLocked}
               onClick={() => onToggleFlag(currentQuestion.questionId)}
               className="px-2.5 py-1 rounded-zen border border-rice-paper-400/70 dark:border-tea-slate-50/60 text-xs disabled:opacity-50"
             >
@@ -147,7 +170,7 @@ export function ExamActiveView({
                 <button
                   key={opt.id}
                   type="button"
-                  disabled={submitting}
+                  disabled={answersLocked}
                   onClick={() =>
                     onToggleOption(
                       currentQuestion.questionId,
@@ -156,7 +179,7 @@ export function ExamActiveView({
                     )
                   }
                   className={[
-                    'w-full text-left rounded-zen px-4 py-3 border text-[0.9rem]',
+                    'w-full text-left rounded-zen px-4 py-3 border text-[0.9rem] disabled:opacity-65 disabled:cursor-not-allowed',
                     'transition-colors duration-150 motion-reduce:transition-none',
                     selected
                       ? 'bg-matcha-50/80 dark:bg-matcha-900/30 border-matcha-500 text-ink-700 dark:text-sage-100'

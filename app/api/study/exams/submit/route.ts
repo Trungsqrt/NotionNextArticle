@@ -7,8 +7,11 @@ import {
   checkApiRateLimit,
 } from '../../../../../lib/study/auth/security'
 import { getStudyAuthConfig } from '../../../../../lib/study/config'
-import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
-import { submitExamSession } from '../../../../../lib/study/services/exam-service'
+import { createNotionStudyRepositories, DataIntegrityError } from '../../../../../lib/study/repositories'
+import {
+  ExamSubmissionError,
+  submitExamSession,
+} from '../../../../../lib/study/services/exam-service'
 
 export const dynamic = 'force-dynamic'
 
@@ -55,12 +58,40 @@ export async function POST(request: Request) {
     )
     return NextResponse.json(graded, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
   } catch (err) {
+    if (err instanceof ExamSubmissionError) {
+      return NextResponse.json(
+        {
+          error: err.code === 'EXAM_USER_MISMATCH' ? 'Forbidden' : err.message,
+          code: err.code,
+        },
+        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
+    if (err instanceof DataIntegrityError) {
+      return NextResponse.json(
+        {
+          error:
+            'One or more questions in this exam contain invalid data and cannot be graded reliably. Please start a new attempt.',
+          code: 'EXAM_QUESTIONS_INVALID',
+        },
+        { status: 409, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
     const msg = err instanceof Error ? err.message : ''
     if (msg.includes('another user')) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: NO_STORE_PRIVATE_HEADERS })
+      return NextResponse.json(
+        { error: 'Forbidden', code: 'EXAM_USER_MISMATCH' },
+        { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
+      )
     }
     if (msg.includes('Invalid exam') || msg.includes('expired')) {
-      return NextResponse.json({ error: msg }, { status: 400, headers: NO_STORE_PRIVATE_HEADERS })
+      return NextResponse.json(
+        {
+          error: msg,
+          code: msg.includes('expired') ? 'EXAM_EXPIRED' : 'EXAM_TOKEN_INVALID',
+        },
+        { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+      )
     }
     return NextResponse.json(
       { error: 'Unable to grade exam right now.' },
