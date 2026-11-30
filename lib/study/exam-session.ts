@@ -15,7 +15,11 @@
 
 import type { GradedExamResult, StartedExamSession } from './services/exam-service'
 
+export const MOCK_EXAM_AUTH_RECOVERY_MESSAGE =
+  'Your login session is no longer valid. Please sign in again in a new tab, then return here and retry. Do not refresh this page or your current attempt will be lost.'
+
 export type ExamSubmitErrorCode =
+  | 'AUTH_REQUIRED'
   | 'EXAM_TOKEN_INVALID'
   | 'EXAM_USER_MISMATCH'
   | 'EXAM_EXPIRED'
@@ -94,6 +98,14 @@ export function parseExamSubmitError(status: number, body: unknown): ParsedExamS
       ? payload.code.trim()
       : undefined
 
+  if (status === 401) {
+    return {
+      code: 'AUTH_REQUIRED',
+      retryable: true,
+      message: MOCK_EXAM_AUTH_RECOVERY_MESSAGE,
+    }
+  }
+
   if (isTerminalExamSubmitCode(rawCode)) {
     return {
       code: rawCode,
@@ -108,7 +120,7 @@ export function parseExamSubmitError(status: number, body: unknown): ParsedExamS
       retryable: false,
       message:
         serverMessage ||
-        'Your session no longer matches this exam attempt. Please start a new attempt.',
+        'This exam belongs to a different account. Sign in with the original account in a new tab, or start a new exam.',
     }
   }
 
@@ -187,6 +199,8 @@ export interface MockExamClockSyncResult {
 
 export interface MockExamControllerOptions {
   examId: string
+  /** Original authenticated userId that owns this active attempt (prevents cross-account submission/persistence) */
+  expectedUserId?: string
   fetchImpl?: typeof fetch
   now?: () => number
   /**
@@ -242,6 +256,7 @@ export function createMockExamController(
 ): MockExamController {
   const {
     examId,
+    expectedUserId,
     fetchImpl = (...args) => fetch(...args),
     now = () => Date.now(),
     onRecordResult,
@@ -289,6 +304,7 @@ export function createMockExamController(
         body: JSON.stringify({
           examToken: activeSession.examToken,
           answers: answersSnapshot,
+          ...(expectedUserId ? { expectedUserId } : {}),
         }),
         signal: controller.signal,
       })
@@ -310,8 +326,19 @@ export function createMockExamController(
         return
       }
 
-      const graded = (await res.json()) as GradedExamResult
+      const graded = (await res.json()) as GradedExamResult & { userId?: string }
       if (disposed || controller.signal.aborted || seqAtSubmit !== sessionSeq) return
+
+      // Defensive cross-account guard: never accept or persist another account's result
+      if (expectedUserId && graded.userId !== undefined && graded.userId !== expectedUserId) {
+        updateState({
+          error:
+            'This exam belongs to a different account. Sign in with the original account in a new tab, or start a new exam.',
+          submitErrorCode: 'EXAM_USER_MISMATCH',
+          canRetrySubmit: false,
+        })
+        return
+      }
 
       let persisted = true
       if (onRecordResult) {
@@ -435,6 +462,16 @@ export function createMockExamController(
       })
 
       if (!res.ok) {
+        if (res.status === 401) {
+          updateState({
+            session: null,
+            error: MOCK_EXAM_AUTH_RECOVERY_MESSAGE,
+            submitErrorCode: 'AUTH_REQUIRED',
+            canRetrySubmit: false,
+            loading: false,
+          })
+          return
+        }
         let message = 'Unable to start this exam collection.'
         try {
           const body = (await res.json()) as { error?: unknown }

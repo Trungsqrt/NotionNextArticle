@@ -2,11 +2,15 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { ExamCollection, StudyQuestionPrompt } from '../../../lib/study/types'
-import type { PracticeExamPayload } from '../../../lib/study/services/practice-service'
-import type { GradedQuestionResult } from '../../../lib/study/services/grading'
+import type {
+  GradedPracticeSubmission,
+  PracticeCheckedAnswerResult,
+  PracticeExamPayload,
+  VerifiedCheckedQuestionRef,
+} from '../../../lib/study/services/practice-service'
 import {
   computePracticeCompletionSummary,
-  shouldShowFinishPractice,
+  shouldShowFinishPracticeFooter,
   shouldShowUnansweredPrompt,
   type PracticeCompletionSummary,
 } from '../../../lib/study/practice-completion'
@@ -18,18 +22,12 @@ import {
   shouldShowViewSummaryButton,
   type PracticeError,
 } from '../../../lib/study/practice-state'
-import {
-  clearPracticeAttempt,
-  clearPracticeSummary,
-  readPracticeAttempt,
-  reconcilePracticeAttemptWithQuestions,
-  writePracticeAttempt,
-  writePracticeSummary,
-} from '../../../lib/study/local-progress'
+import { writePracticeSummary } from '../../../lib/study/local-progress'
 import type {
   BookmarkSyncSnapshot,
   BookmarkTransientFeedbackPhase,
 } from '../../../lib/study/bookmark-sync'
+import { useStudyNavigation } from '../StudyNavigationContext'
 import { usePracticeBookmarks } from './usePracticeBookmarks'
 import type {
   LegacyBookmarkImportCandidate,
@@ -37,6 +35,15 @@ import type {
   PracticeFilter,
   PracticeResultEntry,
 } from './types'
+
+const AUTH_RECOVERY_MESSAGE =
+  'Your login session is no longer valid. Please sign in again in a new tab, then return here and retry. Do not refresh this page or your current attempt will be lost.'
+
+const ACCOUNT_MISMATCH_MESSAGE =
+  'Your signed-in account changed. Sign in with your original account in a new tab and retry, or reload this page to start a new attempt.'
+
+const LEAVE_PRACTICE_WARNING =
+  'You have an unfinished practice attempt in progress. Leaving this page will discard your current attempt. Your bookmarks and completed summaries will not be affected.'
 
 export interface UsePracticeSessionParams {
   exams: ExamCollection[]
@@ -71,14 +78,18 @@ export interface PracticeSessionState {
   selections: Record<string, string[]>
   results: Record<string, PracticeResultEntry>
   checkingId: string | null
+  isFinishing: boolean
+  hasFinishedAttempt: boolean
   isCompleted: boolean
   summary: PracticeCompletionSummary
+  hasActiveProgress: boolean
+  confirmingStartOver: boolean
   showViewSummary: boolean
   showFinishPractice: boolean
   canFinishPractice: boolean
   showUnansweredPrompt: boolean
 
-  // Bookmarks & legacy import
+  // Bookmarks, legacy import & storage warnings
   bookmarks: Record<string, boolean>
   bookmarkSync: BookmarkSyncSnapshot
   bookmarkFeedbackPhase: BookmarkTransientFeedbackPhase
@@ -96,17 +107,17 @@ export interface PracticeSessionState {
   selectFilter: (nextFilter: PracticeFilter) => void
   openSummary: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
-  checkAnswer: (
-    questionId: string,
-    overrideSelected?: string[],
-    options?: { hydrateRestored?: boolean }
-  ) => Promise<void>
+  checkAnswer: (questionId: string, overrideSelected?: string[]) => Promise<void>
   goPrevious: () => void
   goNext: () => void
-  finishPractice: () => void
+  finishPractice: () => Promise<void>
   goToFirstUnanswered: () => void
   reviewIncorrect: () => void
   reviewBookmarked: () => void
+  reviewAllQuestions: () => void
+  requestStartOver: () => void
+  cancelStartOver: () => void
+  confirmStartOver: () => void
   restartPractice: () => void
   toggleBookmark: (questionId: string) => void
   retryBookmarkSync: () => void
@@ -115,85 +126,12 @@ export interface PracticeSessionState {
 }
 
 /**
- * Builds a compact `questionId -> contentVersion` map for questions that have
- * saved selections or checked results in the current Practice attempt.
- */
-function buildQuestionVersionsMap(
-  questions: readonly StudyQuestionPrompt[],
-  checkedResults: Readonly<Record<string, boolean>>,
-  selections: Readonly<Record<string, string[]>>
-): Record<string, number> {
-  const versions: Record<string, number> = {}
-  for (const q of questions) {
-    if (q.questionId in checkedResults || (selections[q.questionId]?.length ?? 0) > 0) {
-      versions[q.questionId] = q.contentVersion
-    }
-  }
-  return versions
-}
-
-/**
- * Restores a locally persisted Practice attempt into component state without
- * ever reading answer keys or explanations from localStorage. Selectively
- * invalidates only questions whose `contentVersion` changed, whose selected
- * option IDs are no longer valid, or that were deleted from the exam.
- */
-function restoreLocalPracticeAttempt(
-  userId: string,
-  examId: string,
-  questions: StudyQuestionPrompt[],
-  initialBookmarks: Readonly<Record<string, boolean>>
-) {
-  const questionById = new Map(questions.map((q) => [q.questionId, q]))
-  const savedAttempt = readPracticeAttempt(userId, examId)
-  const reconciled = reconcilePracticeAttemptWithQuestions({
-    savedAttempt,
-    questions,
-    bookmarks: initialBookmarks,
-  })
-
-  const restoredResults: Record<string, PracticeResultEntry> = {}
-  for (const [qId, isCorrect] of Object.entries(reconciled.checkedResults)) {
-    const q = questionById.get(qId)
-    if (!q) continue
-    restoredResults[qId] = {
-      questionId: qId,
-      questionType: q.questionType,
-      isCorrect,
-      isSkipped: false,
-      selectedOptionIds: reconciled.selections[qId] || [],
-      correctOptionIds: [],
-      explanation: '',
-      optionFeedback: [],
-      restored: true,
-    }
-  }
-
-  // If a previously saved attempt had stale/invalidated entries and nothing remains,
-  // remove the stale attempt key so Dashboard does not display outdated counts.
-  if (savedAttempt && reconciled.hadInvalidations && !reconciled.hasRemainingProgress) {
-    clearPracticeAttempt(userId, examId)
-  }
-
-  // If a previously completed Practice attempt is no longer complete because one
-  // or more questions changed or were added/removed, clear the stale completion
-  // summary so the changed exam is not falsely shown as Completed.
-  if (savedAttempt?.completed && !reconciled.completed && reconciled.hadInvalidations) {
-    clearPracticeSummary(userId, examId)
-  }
-
-  return {
-    restoredSelections: reconciled.selections,
-    restoredResults,
-    restoredFilter: reconciled.filter,
-    restoredIndex: reconciled.currentIndex,
-    restoredCompleted: reconciled.completed,
-  }
-}
-
-/**
- * Coordinates Practice Mode's exam loading/switching, local progress
- * persistence, answer grading, filtering, navigation, and bookmark sync.
+ * Coordinates Practice Mode's simplified fresh-attempt lifecycle:
+ * - Always starts a fresh in-memory attempt on mount or exam switch (no auto-resume).
+ * - Makes Check Answer optional so users can select, skip, and navigate freely.
+ * - Grades remaining unchecked answers in a single batch call on Finish Practice.
+ * - Preserves the active attempt across transient network and HTTP 401 auth errors.
+ * - Persists only completed Practice summaries to localStorage (with Task C warning).
  */
 export function usePracticeSession({
   exams,
@@ -201,9 +139,8 @@ export function usePracticeSession({
   paramExamId,
 }: UsePracticeSessionParams): PracticeSessionState {
   const initialExamId = resolveValidExamId(paramExamId, exams)
+  const { registerNavigationGuard } = useStudyNavigation()
 
-  // activeExamId always matches the committed loaded payload & bookmarks.
-  // pendingExamId is only set while an exam switch request is in flight.
   const [activeExamId, setActiveExamId] = useState(initialExamId)
   const [pendingExamId, setPendingExamId] = useState<string | null>(null)
   const [payload, setPayload] = useState<PracticeExamPayload | null>(null)
@@ -217,11 +154,14 @@ export function usePracticeSession({
   const [selections, setSelections] = useState<Record<string, string[]>>({})
   const [results, setResults] = useState<Record<string, PracticeResultEntry>>({})
   const [checkingId, setCheckingId] = useState<string | null>(null)
+  const [isFinishing, setIsFinishing] = useState(false)
+  const [hasFinishedAttempt, setHasFinishedAttempt] = useState(false)
   const [isCompleted, setIsCompleted] = useState(false)
+  const [confirmingStartOver, setConfirmingStartOver] = useState(false)
   const [localStorageWarning, setLocalStorageWarning] = useState(false)
 
   // Mirrors & monotonic concurrency guards preventing stale responses from
-  // clobbering newer exam switches or Check Answer requests.
+  // clobbering newer exam switches, restarts, or grading requests.
   const pendingSummarySaveRef = useRef<{
     examId: string
     summary: {
@@ -236,13 +176,13 @@ export function usePracticeSession({
   const pendingExamIdRef = useRef<string | null>(null)
   const lastHandledParamExamIdRef = useRef(paramExamId.trim())
   const payloadRef = useRef<PracticeExamPayload | null>(null)
-  const hydratedExamIdRef = useRef<string>('')
   const examAbortRef = useRef<AbortController | null>(null)
   const examLoadSeqRef = useRef(0)
   const sessionVersionRef = useRef(0)
-  const checkAbortRef = useRef<AbortController | null>(null)
-  const checkSeqRef = useRef(0)
-  const checkLockRef = useRef(false)
+  const gradingAbortRef = useRef<AbortController | null>(null)
+  const gradingSeqRef = useRef(0)
+  const gradingLockRef = useRef(false)
+  const hasUnsavedActiveAttemptRef = useRef(false)
 
   const isCurrentSession = useCallback((sessionVersion: number, examId: string) => {
     return sessionVersionRef.current === sessionVersion && activeExamIdRef.current === examId
@@ -293,7 +233,6 @@ export function usePracticeSession({
     async (examId: string, options?: { syncUrlOnSuccess?: boolean }) => {
       if (!examId || !exams.some((ex) => ex.examId === examId)) return
 
-      // Abort any previous in-flight exam request
       examAbortRef.current?.abort()
 
       const controller = new AbortController()
@@ -313,54 +252,54 @@ export function usePracticeSession({
         setFetchStatus('loading')
       }
       setPracticeError(null)
+      setConfirmingStartOver(false)
 
       try {
-        // Load Practice questions independently — bookmarks sync asynchronously
-        // so slow or temporarily unavailable bookmark storage never delays studying.
         const practiceRes = await fetch(`/api/study/practice/${encodeURIComponent(examId)}`, {
           cache: 'no-store',
           signal: controller.signal,
         })
 
+        if (seq !== examLoadSeqRef.current) return
+
+        if (practiceRes.status === 401) {
+          throw Object.assign(new Error(AUTH_RECOVERY_MESSAGE), { authRequired: true })
+        }
         if (!practiceRes.ok) throw new Error('Unable to load practice questions.')
         const data = (await practiceRes.json()) as PracticeExamPayload
         if (seq !== examLoadSeqRef.current) return
 
-        // Commit the new exam atomically and cancel any in-flight Check Answer request
-        checkAbortRef.current?.abort()
-        checkLockRef.current = false
+        // Commit the fresh attempt atomically and abort any in-flight grading request
+        gradingAbortRef.current?.abort()
+        gradingLockRef.current = false
+        gradingSeqRef.current += 1
         setCheckingId(null)
+        setIsFinishing(false)
         sessionVersionRef.current += 1
 
         const validQuestionIds = new Set(data.questions.map((q) => q.questionId))
         const controllerSession = sessionVersionRef.current
 
-        const { controller: syncController, initialSnapshot } = initializeForExam({
+        const { controller: syncController } = initializeForExam({
           examId,
           validQuestionIds,
           sessionVersion: controllerSession,
         })
 
-        const restored = restoreLocalPracticeAttempt(
-          userId,
-          examId,
-          data.questions,
-          initialSnapshot.bookmarks
-        )
-
         activeExamIdRef.current = examId
         pendingExamIdRef.current = null
         payloadRef.current = data
-        hydratedExamIdRef.current = examId
 
         setActiveExamId(examId)
         setPendingExamId(null)
         setPayload(data)
-        setSelections(restored.restoredSelections)
-        setResults(restored.restoredResults)
-        setFilter(restored.restoredFilter)
-        setCurrentIndex(restored.restoredIndex)
-        setIsCompleted(restored.restoredCompleted)
+        setSelections({})
+        setResults({})
+        setFilter('all')
+        setCurrentIndex(0)
+        setHasFinishedAttempt(false)
+        setIsCompleted(false)
+        setConfirmingStartOver(false)
         setPracticeError(null)
         setFetchStatus('loaded')
 
@@ -377,17 +316,23 @@ export function usePracticeSession({
 
         pendingExamIdRef.current = null
         setPendingExamId(null)
+        const authRequired = Boolean(
+          err && typeof err === 'object' && 'authRequired' in err && err.authRequired
+        )
 
         if (hasExisting) {
           const targetTitle = exams.find((ex) => ex.examId === examId)?.title
-          const message = targetTitle
-            ? `Unable to switch to "${targetTitle}". Your current practice progress was preserved.`
-            : 'Unable to switch exams right now. Your current practice progress was preserved.'
+          const message = authRequired
+            ? AUTH_RECOVERY_MESSAGE
+            : targetTitle
+              ? `Unable to switch to "${targetTitle}". Your current practice attempt was preserved.`
+              : 'Unable to switch exams right now. Your current practice attempt was preserved.'
           setPracticeError({
             kind: 'load_exam',
             examId,
             isSwitch: true,
             message,
+            authRequired,
           })
           setFetchStatus('loaded')
         } else {
@@ -396,12 +341,13 @@ export function usePracticeSession({
             examId,
             isSwitch: false,
             message: err instanceof Error ? err.message : 'Failed to load practice set.',
+            authRequired,
           })
           setFetchStatus('error')
         }
       }
     },
-    [exams, userId, initializeForExam]
+    [exams, initializeForExam]
   )
 
   // Initial exam load on mount + abort/cleanup on unmount
@@ -411,77 +357,13 @@ export function usePracticeSession({
     }
     return () => {
       examAbortRef.current?.abort()
-      checkAbortRef.current?.abort()
+      gradingAbortRef.current?.abort()
       destroyBookmarks()
       examLoadSeqRef.current += 1
-      checkSeqRef.current += 1
+      gradingSeqRef.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  // Persist ongoing Practice attempt locally (without answer keys or explanations)
-  useEffect(() => {
-    if (
-      !payload ||
-      fetchStatus !== 'loaded' ||
-      hydratedExamIdRef.current !== activeExamId ||
-      payload.exam.examId !== activeExamId
-    ) {
-      return
-    }
-    const checkedResults: Record<string, boolean> = {}
-    for (const [qId, res] of Object.entries(results) as Array<[string, PracticeResultEntry]>) {
-      checkedResults[qId] = res.isCorrect
-    }
-    const hasAnyProgress =
-      Object.keys(checkedResults).length > 0 ||
-      Object.keys(selections).length > 0 ||
-      currentIndex > 0 ||
-      filter !== 'all' ||
-      isCompleted
-
-    if (!hasAnyProgress) return
-
-    const questionVersions = buildQuestionVersionsMap(
-      payload.questions,
-      checkedResults,
-      selections
-    )
-
-    const attemptSaved = writePracticeAttempt(userId, activeExamId, {
-      currentIndex,
-      filter,
-      checkedResults,
-      selections,
-      questionVersions,
-      completed: isCompleted,
-    })
-
-    if (!attemptSaved) {
-      reportLocalPersistenceResult(false)
-      return
-    }
-
-    // If a completion summary write failed earlier for this exam, retry it now that storage is writable
-    const pendingSummary = pendingSummarySaveRef.current
-    if (pendingSummary && pendingSummary.examId === activeExamId) {
-      persistPracticeSummary(activeExamId, pendingSummary.summary)
-    } else {
-      reportLocalPersistenceResult(true)
-    }
-  }, [
-    userId,
-    activeExamId,
-    payload,
-    fetchStatus,
-    results,
-    selections,
-    currentIndex,
-    filter,
-    isCompleted,
-    reportLocalPersistenceResult,
-    persistPracticeSummary,
-  ])
 
   // React only to external URL examId changes (direct links / navigation / history),
   // never overriding an intentional dropdown selection.
@@ -499,11 +381,27 @@ export function usePracticeSession({
     }
   }, [paramExamId, exams, loadExam])
 
+  // Lightweight navigation guard + best-effort beforeunload warning for active unfinished attempts
+  useEffect(() => {
+    const unregister = registerNavigationGuard(() =>
+      hasUnsavedActiveAttemptRef.current ? LEAVE_PRACTICE_WARNING : null
+    )
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      if (!hasUnsavedActiveAttemptRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      unregister()
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [registerNavigationGuard])
+
   const selectExam = useCallback(
     (nextExamId: string) => {
       if (!nextExamId || !exams.some((ex) => ex.examId === nextExamId)) return
 
-      // Selecting the currently active exam cancels any in-flight switch or stale switch error
       if (nextExamId === activeExamIdRef.current && payloadRef.current !== null) {
         if (pendingExamIdRef.current !== null) {
           examAbortRef.current?.abort()
@@ -516,6 +414,13 @@ export function usePracticeSession({
         return
       }
 
+      if (hasUnsavedActiveAttemptRef.current && typeof window !== 'undefined') {
+        const confirmed = window.confirm(
+          'Your current practice attempt will be reset when switching exam collections. Your bookmarks, completed results, and Active Recall history will not be affected.'
+        )
+        if (!confirmed) return
+      }
+
       void loadExam(nextExamId, { syncUrlOnSuccess: true })
     },
     [exams, loadExam]
@@ -523,47 +428,55 @@ export function usePracticeSession({
 
   const toggleOption = useCallback(
     (questionId: string, optionId: string, isMulti: boolean) => {
-      if (results[questionId] || checkingId === questionId || fetchStatus === 'switching') return
+      if (
+        results[questionId] ||
+        checkingId === questionId ||
+        isFinishing ||
+        fetchStatus === 'switching'
+      ) {
+        return
+      }
       setPracticeError((prev) =>
         prev?.kind === 'check_answer' && prev.questionId === questionId ? null : prev
       )
       setSelections((prev) => {
         const curr = prev[questionId] || []
-        if (!isMulti) return { ...prev, [questionId]: [optionId] }
-        const exists = curr.includes(optionId)
-        return {
-          ...prev,
-          [questionId]: exists ? curr.filter((id) => id !== optionId) : [...curr, optionId],
+        const nextForQuestion = !isMulti
+          ? [optionId]
+          : curr.includes(optionId)
+            ? curr.filter((id) => id !== optionId)
+            : [...curr, optionId]
+        const next = { ...prev }
+        if (nextForQuestion.length === 0) {
+          delete next[questionId]
+        } else {
+          next[questionId] = nextForQuestion
         }
+        return next
       })
     },
-    [results, checkingId, fetchStatus]
+    [results, checkingId, isFinishing, fetchStatus]
   )
 
   const checkAnswer = useCallback(
-    async (
-      questionId: string,
-      overrideSelected?: string[],
-      options?: { hydrateRestored?: boolean }
-    ) => {
+    async (questionId: string, overrideSelected?: string[]) => {
       const selected = overrideSelected ?? selections[questionId] ?? []
-      const existing = results[questionId]
-      const alreadyGraded = Boolean(existing && !(options?.hydrateRestored && existing.restored))
       if (
         selected.length === 0 ||
-        alreadyGraded ||
-        checkLockRef.current ||
+        Boolean(results[questionId]) ||
+        gradingLockRef.current ||
         checkingId !== null ||
+        isFinishing ||
         fetchStatus === 'switching'
       ) {
         return
       }
 
-      checkLockRef.current = true
-      checkAbortRef.current?.abort()
+      gradingLockRef.current = true
+      gradingAbortRef.current?.abort()
       const controller = new AbortController()
-      checkAbortRef.current = controller
-      const seq = ++checkSeqRef.current
+      gradingAbortRef.current = controller
+      const seq = ++gradingSeqRef.current
       const sessionAtStart = sessionVersionRef.current
 
       setCheckingId(questionId)
@@ -573,45 +486,69 @@ export function usePracticeSession({
         const res = await fetch('/api/study/practice/check', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ questionId, selectedOptionIds: selected }),
+          body: JSON.stringify({
+            questionId,
+            selectedOptionIds: selected,
+            expectedUserId: userId,
+          }),
           signal: controller.signal,
         })
-        if (!res.ok) throw new Error('Unable to check answer right now.')
-        const graded = (await res.json()) as GradedQuestionResult
-        if (seq !== checkSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
 
-        const nextResults: Record<string, PracticeResultEntry> = {
-          ...results,
-          [questionId]: { ...graded, restored: false },
+        if (seq !== gradingSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
+
+        if (res.status === 401) {
+          setPracticeError({
+            kind: 'check_answer',
+            questionId,
+            selectedOptionIds: [...selected],
+            message: AUTH_RECOVERY_MESSAGE,
+            authRequired: true,
+          })
+          return
         }
-        setResults(nextResults)
 
-        // When this check completes all questions in the exam, persist latest completed Practice summary
-        const currentPayload = payloadRef.current
-        if (
-          currentPayload &&
-          currentPayload.exam.examId === activeExamIdRef.current &&
-          !options?.hydrateRestored
-        ) {
-          const nextSummary = computePracticeCompletionSummary(
-            currentPayload.questions,
-            nextResults,
-            bookmarks
-          )
-          if (nextSummary.allGraded) {
-            persistPracticeSummary(activeExamIdRef.current, {
-              totalQuestions: nextSummary.totalQuestions,
-              completedCount: nextSummary.completedCount,
-              correctCount: nextSummary.correctCount,
-              incorrectCount: nextSummary.incorrectCount,
-              accuracyPercent: nextSummary.accuracyPercent,
+        if (res.status === 403) {
+          const errBody = (await res.json().catch(() => null)) as {
+            code?: string
+            error?: string
+          } | null
+          if (errBody?.code === 'ACCOUNT_MISMATCH') {
+            setPracticeError({
+              kind: 'check_answer',
+              questionId,
+              selectedOptionIds: [...selected],
+              message: errBody.error || ACCOUNT_MISMATCH_MESSAGE,
+              authRequired: true,
+              accountMismatch: true,
             })
+            return
           }
         }
+
+        if (!res.ok) throw new Error('Unable to check answer right now.')
+        const graded = (await res.json()) as PracticeCheckedAnswerResult & { userId?: string }
+        if (seq !== gradingSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
+
+        if (graded.userId !== undefined && graded.userId !== userId) {
+          setPracticeError({
+            kind: 'check_answer',
+            questionId,
+            selectedOptionIds: [...selected],
+            message: ACCOUNT_MISMATCH_MESSAGE,
+            authRequired: true,
+            accountMismatch: true,
+          })
+          return
+        }
+
+        setResults((prev) => ({
+          ...prev,
+          [questionId]: { ...graded, restored: false },
+        }))
       } catch (err) {
         if (
           controller.signal.aborted ||
-          seq !== checkSeqRef.current ||
+          seq !== gradingSeqRef.current ||
           sessionAtStart !== sessionVersionRef.current
         ) {
           return
@@ -623,24 +560,201 @@ export function usePracticeSession({
           message: err instanceof Error ? err.message : 'Failed to check answer.',
         })
       } finally {
-        if (seq === checkSeqRef.current) {
-          checkLockRef.current = false
+        if (seq === gradingSeqRef.current) {
+          gradingLockRef.current = false
           setCheckingId(null)
         }
       }
     },
-    [selections, results, bookmarks, checkingId, fetchStatus, persistPracticeSummary]
+    [selections, results, checkingId, isFinishing, fetchStatus, userId]
   )
+
+  const finishPractice = useCallback(async () => {
+    const currentPayload = payloadRef.current
+    if (
+      !currentPayload ||
+      currentPayload.exam.examId !== activeExamIdRef.current ||
+      gradingLockRef.current ||
+      checkingId !== null ||
+      isFinishing ||
+      fetchStatus === 'switching'
+    ) {
+      return
+    }
+
+    const examId = currentPayload.exam.examId
+    const preSummary = computePracticeCompletionSummary(
+      currentPayload.questions,
+      results,
+      bookmarks,
+      selections
+    )
+
+    // Fast path: every question already has a confirmed server-checked result in this session
+    if (
+      preSummary.allGraded &&
+      preSummary.uncheckedAnsweredCount === 0 &&
+      preSummary.skippedCount === 0
+    ) {
+      persistPracticeSummary(examId, {
+        totalQuestions: preSummary.totalQuestions,
+        completedCount: preSummary.answeredCount,
+        correctCount: preSummary.correctCount,
+        incorrectCount: preSummary.incorrectCount,
+        accuracyPercent: preSummary.accuracyPercent,
+      })
+      setHasFinishedAttempt(true)
+      setIsCompleted(true)
+      setConfirmingStartOver(false)
+      return
+    }
+
+    gradingLockRef.current = true
+    gradingAbortRef.current?.abort()
+    const controller = new AbortController()
+    gradingAbortRef.current = controller
+    const seq = ++gradingSeqRef.current
+    const sessionAtStart = sessionVersionRef.current
+
+    setIsFinishing(true)
+    setPracticeError(null)
+    setConfirmingStartOver(false)
+
+    // Build compact payload: unchecked selections + verified already-checked metadata
+    const answersToGrade: Record<string, string[]> = {}
+    const alreadyChecked: Record<string, VerifiedCheckedQuestionRef> = {}
+    const questionVersionById = new Map(
+      currentPayload.questions.map((q) => [q.questionId, q.contentVersion])
+    )
+
+    for (const q of currentPayload.questions) {
+      const qId = q.questionId
+      const existing = results[qId]
+      const currentSel = selections[qId] || []
+      if (existing && !existing.isSkipped) {
+        alreadyChecked[qId] = {
+          selectedOptionIds: existing.selectedOptionIds,
+          contentVersion: existing.contentVersion ?? questionVersionById.get(qId) ?? 1,
+        }
+      } else if (currentSel.length > 0) {
+        answersToGrade[qId] = [...currentSel]
+      }
+    }
+
+    try {
+      const res = await fetch('/api/study/practice/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          examId,
+          expectedUserId: userId,
+          answers: answersToGrade,
+          alreadyChecked,
+        }),
+        signal: controller.signal,
+      })
+
+      if (seq !== gradingSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
+
+      if (res.status === 401) {
+        setPracticeError({
+          kind: 'finish_practice',
+          examId,
+          message: AUTH_RECOVERY_MESSAGE,
+          authRequired: true,
+        })
+        return
+      }
+
+      if (res.status === 403) {
+        const errBody = (await res.json().catch(() => null)) as {
+          code?: string
+          error?: string
+        } | null
+        if (errBody?.code === 'ACCOUNT_MISMATCH') {
+          setPracticeError({
+            kind: 'finish_practice',
+            examId,
+            message: errBody.error || ACCOUNT_MISMATCH_MESSAGE,
+            authRequired: true,
+            accountMismatch: true,
+          })
+          return
+        }
+      }
+
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(
+          errBody?.error || 'Unable to finish and grade your practice attempt right now.'
+        )
+      }
+
+      const gradedBatch = (await res.json()) as GradedPracticeSubmission & { userId?: string }
+      if (seq !== gradingSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
+
+      if (gradedBatch.userId !== undefined && gradedBatch.userId !== userId) {
+        setPracticeError({
+          kind: 'finish_practice',
+          examId,
+          message: ACCOUNT_MISMATCH_MESSAGE,
+          authRequired: true,
+          accountMismatch: true,
+        })
+        return
+      }
+
+      const mergedResults: Record<string, PracticeResultEntry> = { ...results }
+      for (const [qId, item] of Object.entries(gradedBatch.results)) {
+        mergedResults[qId] = { ...item, restored: false }
+      }
+
+      setResults(mergedResults)
+      setHasFinishedAttempt(true)
+      setIsCompleted(true)
+
+      persistPracticeSummary(examId, {
+        totalQuestions: gradedBatch.totalQuestions,
+        completedCount: gradedBatch.answeredCount,
+        correctCount: gradedBatch.correctCount,
+        incorrectCount: gradedBatch.incorrectCount,
+        accuracyPercent: gradedBatch.accuracyPercent,
+      })
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        seq !== gradingSeqRef.current ||
+        sessionAtStart !== sessionVersionRef.current
+      ) {
+        return
+      }
+      setPracticeError({
+        kind: 'finish_practice',
+        examId,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to finish and grade your practice attempt right now.',
+      })
+    } finally {
+      if (seq === gradingSeqRef.current) {
+        gradingLockRef.current = false
+        setIsFinishing(false)
+      }
+    }
+  }, [results, bookmarks, selections, checkingId, isFinishing, fetchStatus, userId, persistPracticeSummary])
 
   const retryError = useCallback(() => {
     const action = resolvePracticeRetryAction(practiceError, selections)
     if (!action) return
     if (action.type === 'check_answer') {
       void checkAnswer(action.questionId, action.selectedOptionIds)
+    } else if (action.type === 'finish_practice') {
+      void finishPractice()
     } else {
       void loadExam(action.examId, { syncUrlOnSuccess: action.isSwitch })
     }
-  }, [practiceError, selections, checkAnswer, loadExam])
+  }, [practiceError, selections, checkAnswer, finishPractice, loadExam])
 
   const retryLoadActiveExam = useCallback(() => {
     void loadExam(activeExamId, { syncUrlOnSuccess: false })
@@ -656,10 +770,17 @@ export function usePracticeSession({
   const isInitialError = fetchStatus === 'error' && !payload
 
   const allQuestions = payload?.questions || []
-  const summary = computePracticeCompletionSummary(allQuestions, results, bookmarks)
+  const summary = computePracticeCompletionSummary(allQuestions, results, bookmarks, selections)
+
+  const hasActiveProgress =
+    summary.answeredCount > 0 || summary.checkedCount > 0 || currentIndex > 0
+  hasUnsavedActiveAttemptRef.current = Boolean(
+    payload && !hasFinishedAttempt && !isCompleted && (summary.answeredCount > 0 || summary.checkedCount > 0)
+  )
 
   const filteredQuestions = allQuestions.filter((q) => {
-    if (filter === 'incorrect') return results[q.questionId]?.isCorrect === false
+    const res = results[q.questionId]
+    if (filter === 'incorrect') return Boolean(res && !res.isSkipped && res.isCorrect === false)
     if (filter === 'bookmarked') return Boolean(bookmarks[q.questionId])
     return true
   })
@@ -668,24 +789,25 @@ export function usePracticeSession({
   const currentQ = filteredQuestions[safeIndex] || null
   const currentQuestionId = currentQ?.questionId ?? null
 
-  // Immediately hide transient bookmark feedback when navigating to another question
-  // without canceling any pending background synchronization.
   useEffect(() => {
     setActiveQuestion(currentQuestionId)
   }, [currentQuestionId, setActiveQuestion])
 
   const currentGraded = currentQ ? Boolean(results[currentQ.questionId]) : false
   const hasCurrentSelection = currentQ ? (selections[currentQ.questionId] || []).length > 0 : false
-  const canGoPrevious = safeIndex > 0 && !isSwitching
-  const canGoNext = safeIndex < filteredQuestions.length - 1 && !isSwitching
+  const canGoPrevious = safeIndex > 0 && !isSwitching && !isFinishing
+  const canGoNext = safeIndex < filteredQuestions.length - 1 && !isSwitching && !isFinishing
 
-  const showFinishPractice = shouldShowFinishPractice({
+  const showFinishPractice = shouldShowFinishPracticeFooter({
     filter,
     safeIndex,
     filteredLength: filteredQuestions.length,
-    allGraded: summary.allGraded,
   })
-  const canFinishPractice = showFinishPractice && !isSwitching
+  const canFinishPractice =
+    Boolean(payload && allQuestions.length > 0) &&
+    !isSwitching &&
+    !isFinishing &&
+    checkingId === null
 
   const showUnansweredPrompt = shouldShowUnansweredPrompt({
     filter,
@@ -699,6 +821,7 @@ export function usePracticeSession({
     allGraded: summary.allGraded,
     isCompleted,
     isInitialLoading,
+    hasFinishedSummary: hasFinishedAttempt,
   })
 
   const selectFilter = useCallback((nextFilter: PracticeFilter) => {
@@ -721,108 +844,83 @@ export function usePracticeSession({
     setCurrentIndex((i) => Math.min(filteredQuestions.length - 1, i + 1))
   }, [canGoNext, filteredQuestions.length])
 
-  const finishPractice = useCallback(() => {
-    if (!canFinishPractice) return
-    if (activeExamIdRef.current && summary.allGraded) {
-      persistPracticeSummary(activeExamIdRef.current, {
-        totalQuestions: summary.totalQuestions,
-        completedCount: summary.completedCount,
-        correctCount: summary.correctCount,
-        incorrectCount: summary.incorrectCount,
-        accuracyPercent: summary.accuracyPercent,
-      })
-    }
-    setIsCompleted(true)
-  }, [canFinishPractice, persistPracticeSummary, summary])
-
   const retryLocalSave = useCallback(() => {
-    const currentPayload = payloadRef.current
-    if (!currentPayload || currentPayload.exam.examId !== activeExamIdRef.current) return
-
-    const checkedResults: Record<string, boolean> = {}
-    for (const [qId, res] of Object.entries(results) as Array<[string, PracticeResultEntry]>) {
-      checkedResults[qId] = res.isCorrect
-    }
-    const questionVersions = buildQuestionVersionsMap(
-      currentPayload.questions,
-      checkedResults,
-      selections
-    )
-    const attemptOk = writePracticeAttempt(userId, activeExamIdRef.current, {
-      currentIndex,
-      filter,
-      checkedResults,
-      selections,
-      questionVersions,
-      completed: isCompleted,
-    })
-
-    if (!attemptOk) {
-      reportLocalPersistenceResult(false)
+    const pending = pendingSummarySaveRef.current
+    if (pending && pending.examId === activeExamIdRef.current) {
+      persistPracticeSummary(pending.examId, pending.summary)
       return
     }
-
-    if (summary.allGraded) {
+    if (activeExamIdRef.current && hasFinishedAttempt) {
       persistPracticeSummary(activeExamIdRef.current, {
         totalQuestions: summary.totalQuestions,
-        completedCount: summary.completedCount,
+        completedCount: summary.answeredCount,
         correctCount: summary.correctCount,
         incorrectCount: summary.incorrectCount,
         accuracyPercent: summary.accuracyPercent,
       })
-    } else {
-      reportLocalPersistenceResult(true)
     }
-  }, [
-    userId,
-    results,
-    selections,
-    currentIndex,
-    filter,
-    isCompleted,
-    summary,
-    reportLocalPersistenceResult,
-    persistPracticeSummary,
-  ])
+  }, [hasFinishedAttempt, summary, persistPracticeSummary])
 
   const goToFirstUnanswered = useCallback(() => {
-    if (summary.firstUnansweredIndex < 0 || isSwitching) return
+    if (summary.firstUnansweredIndex < 0 || isSwitching || isFinishing) return
     setFilter('all')
     setCurrentIndex(summary.firstUnansweredIndex)
-  }, [summary.firstUnansweredIndex, isSwitching])
+  }, [summary.firstUnansweredIndex, isSwitching, isFinishing])
 
   const reviewIncorrect = useCallback(() => {
-    if (summary.incorrectCount === 0 || isSwitching) return
+    if (summary.incorrectCount === 0 || isSwitching || isFinishing) return
     setIsCompleted(false)
     setFilter('incorrect')
     setCurrentIndex(0)
-  }, [summary.incorrectCount, isSwitching])
+  }, [summary.incorrectCount, isSwitching, isFinishing])
 
   const reviewBookmarked = useCallback(() => {
-    if (summary.bookmarkedCount === 0 || isSwitching) return
+    if (summary.bookmarkedCount === 0 || isSwitching || isFinishing) return
     setIsCompleted(false)
     setFilter('bookmarked')
     setCurrentIndex(0)
-  }, [summary.bookmarkedCount, isSwitching])
+  }, [summary.bookmarkedCount, isSwitching, isFinishing])
+
+  const reviewAllQuestions = useCallback(() => {
+    if (isSwitching || isFinishing) return
+    setIsCompleted(false)
+    setFilter('all')
+    setCurrentIndex(0)
+  }, [isSwitching, isFinishing])
 
   const restartPractice = useCallback(() => {
     if (isSwitching) return
-    // Cancel any in-flight Check Answer request; intentionally keep the
-    // bookmark sync controller alive so pending/synced bookmarks are preserved.
-    checkAbortRef.current?.abort()
-    checkLockRef.current = false
-    checkSeqRef.current += 1
-    if (activeExamIdRef.current) {
-      clearPracticeAttempt(userId, activeExamIdRef.current)
-    }
+    // Abort any in-flight Check Answer or Finish Practice request and bump session
+    // counters so stale grading responses cannot apply to the fresh attempt.
+    // Intentionally keep the bookmark sync controller and completed summaries intact.
+    gradingAbortRef.current?.abort()
+    gradingLockRef.current = false
+    gradingSeqRef.current += 1
+    sessionVersionRef.current += 1
     setCheckingId(null)
+    setIsFinishing(false)
     setPracticeError(null)
+    setConfirmingStartOver(false)
     setSelections({})
     setResults({})
     setFilter('all')
     setCurrentIndex(0)
+    setHasFinishedAttempt(false)
     setIsCompleted(false)
-  }, [isSwitching, userId])
+  }, [isSwitching])
+
+  const requestStartOver = useCallback(() => {
+    if (isSwitching || isFinishing) return
+    setConfirmingStartOver(true)
+  }, [isSwitching, isFinishing])
+
+  const cancelStartOver = useCallback(() => {
+    setConfirmingStartOver(false)
+  }, [])
+
+  const confirmStartOver = useCallback(() => {
+    restartPractice()
+  }, [restartPractice])
 
   const displayedExamId = pendingExamId || activeExamId
   const currentExamTitle =
@@ -852,8 +950,12 @@ export function usePracticeSession({
     selections,
     results,
     checkingId,
+    isFinishing,
+    hasFinishedAttempt,
     isCompleted,
     summary,
+    hasActiveProgress,
+    confirmingStartOver,
     showViewSummary,
     showFinishPractice,
     canFinishPractice,
@@ -880,6 +982,10 @@ export function usePracticeSession({
     goToFirstUnanswered,
     reviewIncorrect,
     reviewBookmarked,
+    reviewAllQuestions,
+    requestStartOver,
+    cancelStartOver,
+    confirmStartOver,
     restartPractice,
     toggleBookmark: bookmarksApi.toggleBookmark,
     retryBookmarkSync: bookmarksApi.retryBookmarkSync,

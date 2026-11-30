@@ -129,6 +129,7 @@ export interface PracticeQuestionCardProps {
   graded: PracticeResultEntry | undefined
   isChecking: boolean
   isAnyCheckInFlight: boolean
+  isFinishing: boolean
   isSwitching: boolean
   isBookmarked: boolean
   bookmarkSync: BookmarkSyncSnapshot
@@ -140,11 +141,7 @@ export interface PracticeQuestionCardProps {
   showUnansweredPrompt: boolean
   summary: PracticeCompletionSummary
   onToggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
-  onCheckAnswer: (
-    questionId: string,
-    overrideSelected?: string[],
-    options?: { hydrateRestored?: boolean }
-  ) => void
+  onCheckAnswer: (questionId: string, overrideSelected?: string[]) => void
   onToggleBookmark: (questionId: string) => void
   onRetryBookmarkSync: () => void
   onPrevious: () => void
@@ -166,6 +163,7 @@ export default function PracticeQuestionCard({
   graded,
   isChecking,
   isAnyCheckInFlight,
+  isFinishing,
   isSwitching,
   isBookmarked,
   bookmarkSync,
@@ -292,7 +290,7 @@ export default function PracticeQuestionCard({
               key={opt.id}
               type="button"
               data-study-option="true"
-              disabled={currentGraded || isChecking || isSwitching}
+              disabled={currentGraded || isChecking || isFinishing || isSwitching}
               aria-pressed={!currentGraded ? selected : undefined}
               onClick={() => onToggleOption(question.questionId, opt.id, isMulti)}
               className={[
@@ -362,26 +360,33 @@ export default function PracticeQuestionCard({
           aria-live="polite"
           className={[
             'rounded-zen border border-l-[3px] p-4 sm:p-5 space-y-3 animate-study-feedback',
-            graded.isCorrect
-              ? 'bg-matcha-50/90 dark:bg-matcha-900/30 border-matcha-400/60 dark:border-matcha-600/50 border-l-matcha-500 dark:border-l-matcha-400'
-              : 'bg-earth-rust/[0.07] dark:bg-earth-rust/[0.15] border-earth-rust/40 dark:border-earth-rust/50 border-l-earth-rust',
+            graded.isSkipped
+              ? 'bg-rice-paper-200/70 dark:bg-tea-slate-300/60 border-rice-paper-400/70 dark:border-tea-slate-50/50 border-l-ink-400 dark:border-l-sage-400'
+              : graded.isCorrect
+                ? 'bg-matcha-50/90 dark:bg-matcha-900/30 border-matcha-400/60 dark:border-matcha-600/50 border-l-matcha-500 dark:border-l-matcha-400'
+                : 'bg-earth-rust/[0.07] dark:bg-earth-rust/[0.15] border-earth-rust/40 dark:border-earth-rust/50 border-l-earth-rust',
           ].join(' ')}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               className={[
                 'inline-flex items-center gap-1.5 text-sm font-semibold',
-                graded.isCorrect
-                  ? 'text-matcha-700 dark:text-matcha-200'
-                  : 'text-[#7A4932] dark:text-[#E2BBA2]',
+                graded.isSkipped
+                  ? 'text-ink-600 dark:text-sage-300'
+                  : graded.isCorrect
+                    ? 'text-matcha-700 dark:text-matcha-200'
+                    : 'text-[#7A4932] dark:text-[#E2BBA2]',
               ].join(' ')}
             >
-              {graded.isCorrect ? (
-                <FeedbackCheckIcon className="w-4 h-4 shrink-0" />
-              ) : (
-                <FeedbackCrossIcon className="w-4 h-4 shrink-0" />
-              )}
-              <span>{graded.isCorrect ? 'Correct' : 'Incorrect'}</span>
+              {!graded.isSkipped &&
+                (graded.isCorrect ? (
+                  <FeedbackCheckIcon className="w-4 h-4 shrink-0" />
+                ) : (
+                  <FeedbackCrossIcon className="w-4 h-4 shrink-0" />
+                ))}
+              <span>
+                {graded.isSkipped ? 'Skipped' : graded.isCorrect ? 'Correct' : 'Incorrect'}
+              </span>
             </div>
             {!graded.isCorrect && graded.correctOptionIds.length > 0 && (
               <span className="text-xs font-medium text-ink-600 dark:text-sage-200">
@@ -390,21 +395,6 @@ export default function PracticeQuestionCard({
                   {graded.correctOptionIds.join(', ')}
                 </span>
               </span>
-            )}
-            {graded.restored && (
-              <button
-                type="button"
-                disabled={isAnyCheckInFlight || isSwitching}
-                onClick={() =>
-                  onCheckAnswer(question.questionId, selectedOptionIds, {
-                    hydrateRestored: true,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-zen text-xs font-medium text-matcha-700 dark:text-matcha-300 bg-rice-paper-50/90 dark:bg-tea-slate-200/80 border border-matcha-400/50 dark:border-matcha-600/50 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-50"
-              >
-                {isChecking && <ZenPendingDot />}
-                <span>{isChecking ? 'Loading…' : 'Load Answer & Explanation'}</span>
-              </button>
             )}
           </div>
 
@@ -431,11 +421,11 @@ export default function PracticeQuestionCard({
             {summary.remainingUnansweredCount === 1
               ? 'unanswered question'
               : 'unanswered questions'}{' '}
-            remaining before finishing.
+            will be counted as skipped if you finish now.
           </span>
           <button
             type="button"
-            disabled={isSwitching}
+            disabled={isSwitching || isFinishing}
             onClick={onGoToFirstUnanswered}
             className="px-3 py-1.5 rounded-zen font-medium text-matcha-700 dark:text-matcha-300 bg-matcha-50/90 dark:bg-matcha-900/35 border border-matcha-400/60 dark:border-matcha-600/50 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/55 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-50"
           >
@@ -456,15 +446,15 @@ export default function PracticeQuestionCard({
           ← Previous
         </button>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!currentGraded && (
             <button
               type="button"
               aria-busy={isChecking || undefined}
-              aria-keyshortcuts="Enter Space"
-              disabled={!hasSelection || isAnyCheckInFlight || isSwitching}
+              aria-keyshortcuts="Space"
+              disabled={!hasSelection || isAnyCheckInFlight || isFinishing || isSwitching}
               onClick={() => onCheckAnswer(question.questionId)}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 text-white disabled:opacity-55 transition-colors duration-150 motion-reduce:transition-none"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.82rem] font-medium border border-matcha-500/70 text-matcha-700 dark:text-matcha-300 bg-matcha-50/75 dark:bg-matcha-900/25 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/45 disabled:opacity-45 transition-colors duration-150 motion-reduce:transition-none"
             >
               {isChecking && <ZenPendingDot />}
               <span>
@@ -473,8 +463,8 @@ export default function PracticeQuestionCard({
                 ) : (
                   <>
                     Check Answer
-                    <span className="hidden sm:inline font-mono text-[0.72rem] opacity-75 ml-1.5">
-                      (Enter / Space)
+                    <span className="hidden sm:inline font-mono text-[0.7rem] opacity-70 ml-1.5">
+                      (Space)
                     </span>
                   </>
                 )}
@@ -485,26 +475,36 @@ export default function PracticeQuestionCard({
             <button
               type="button"
               disabled={!canFinishPractice}
+              aria-busy={isFinishing || undefined}
               aria-keyshortcuts="Enter"
               onClick={onFinishPractice}
-              className="px-5 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm disabled:opacity-55 transition-colors duration-150 motion-reduce:transition-none"
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm disabled:opacity-55 transition-colors duration-150 motion-reduce:transition-none"
             >
-              Finish Practice
-              <span className="hidden sm:inline font-mono text-[0.72rem] opacity-75 ml-1.5">
-                (Enter)
+              {isFinishing && <ZenPendingDot />}
+              <span>
+                {isFinishing ? (
+                  'Grading…'
+                ) : (
+                  <>
+                    Finish Practice
+                    <span className="hidden sm:inline font-mono text-[0.72rem] opacity-75 ml-1.5">
+                      (Enter)
+                    </span>
+                  </>
+                )}
               </span>
             </button>
           ) : (
             <button
               type="button"
               disabled={!canGoNext}
-              aria-keyshortcuts={currentGraded ? 'ArrowRight Enter' : 'ArrowRight'}
+              aria-keyshortcuts="ArrowRight Enter"
               onClick={onNext}
-              className="px-3.5 py-2 rounded-zen text-[0.82rem] font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-ink-600 dark:text-sage-300 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
+              className="px-4 py-2 rounded-zen text-[0.82rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
             >
               Next →
-              {currentGraded && canGoNext && (
-                <span className="hidden sm:inline font-mono text-[0.7rem] opacity-65 ml-1.5">
+              {canGoNext && (
+                <span className="hidden sm:inline font-mono text-[0.7rem] opacity-75 ml-1.5">
                   (Enter)
                 </span>
               )}

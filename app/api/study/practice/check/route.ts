@@ -8,13 +8,18 @@ import {
 } from '../../../../../lib/study/auth/security'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
 import { stableIdSchema } from '../../../../../lib/study/schemas'
-import { checkPracticeAnswer } from '../../../../../lib/study/services/practice-service'
+import {
+  PracticeServiceError,
+  checkPracticeAnswer,
+  verifyExpectedPracticeUser,
+} from '../../../../../lib/study/services/practice-service'
 
 export const dynamic = 'force-dynamic'
 
 const checkBodySchema = z.object({
   questionId: stableIdSchema,
   selectedOptionIds: z.array(z.string().trim().min(1).max(16)).min(1).max(10),
+  expectedUserId: stableIdSchema.optional(),
 })
 
 export async function POST(request: Request) {
@@ -42,6 +47,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    verifyExpectedPracticeUser(guard.user.userId, parsed.data.expectedUserId)
     const repos = createNotionStudyRepositories()
     const result = await checkPracticeAnswer(
       parsed.data.questionId,
@@ -51,8 +57,17 @@ export async function POST(request: Request) {
     if (!result) {
       return NextResponse.json({ error: 'Question not found' }, { status: 404, headers: NO_STORE_PRIVATE_HEADERS })
     }
-    return NextResponse.json(result, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
-  } catch {
+    return NextResponse.json(
+      { ...result, userId: guard.user.userId },
+      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  } catch (err) {
+    if (err instanceof PracticeServiceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
+      )
+    }
     return NextResponse.json(
       { error: 'Unable to check answer right now.' },
       { status: 503, headers: NO_STORE_PRIVATE_HEADERS }

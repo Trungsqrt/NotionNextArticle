@@ -1,6 +1,6 @@
 /**
  * lib/study/practice-state.ts — Pure helpers for Practice Mode error, retry,
- * and exam-selection synchronization (P1, P2, P3).
+ * and exam-selection synchronization (P1, P2, P3 + batch finish & auth recovery).
  */
 
 export interface PracticeExamRef {
@@ -14,12 +14,22 @@ export type PracticeError =
       examId: string
       message: string
       isSwitch: boolean
+      authRequired?: boolean
     }
   | {
       kind: 'check_answer'
       questionId: string
       selectedOptionIds: string[]
       message: string
+      authRequired?: boolean
+      accountMismatch?: boolean
+    }
+  | {
+      kind: 'finish_practice'
+      examId: string
+      message: string
+      authRequired?: boolean
+      accountMismatch?: boolean
     }
 
 /**
@@ -75,21 +85,26 @@ export function buildPracticeExamUrl(currentHref: string, examId: string): strin
 
 /**
  * Determines whether the "View Summary" button should be displayed.
- * Shown across All, Incorrect, and Bookmarked views once all questions
- * in the active exam have been graded and the user is not already on
- * the completion screen.
+ * Shown across All, Incorrect, and Bookmarked views once the attempt has been
+ * finished (or all questions are graded) and the user is reviewing questions.
  */
 export function shouldShowViewSummaryButton(params: {
   allGraded: boolean
   isCompleted: boolean
   isInitialLoading: boolean
+  hasFinishedSummary?: boolean
 }): boolean {
-  return params.allGraded && !params.isCompleted && !params.isInitialLoading
+  return (
+    (params.allGraded || Boolean(params.hasFinishedSummary)) &&
+    !params.isCompleted &&
+    !params.isInitialLoading
+  )
 }
 
 /**
- * Resolves the retry action for a PracticeError so Check Answer failures never
- * reset the exam attempt and failed exam switches retry only the target exam.
+ * Resolves the retry action for a PracticeError so Check Answer and Finish
+ * Practice failures never reset the exam attempt and failed exam switches
+ * retry only the target exam.
  */
 export function resolvePracticeRetryAction(
   error: PracticeError | null,
@@ -97,6 +112,7 @@ export function resolvePracticeRetryAction(
 ):
   | { type: 'load_exam'; examId: string; isSwitch: boolean }
   | { type: 'check_answer'; questionId: string; selectedOptionIds: string[] }
+  | { type: 'finish_practice'; examId: string }
   | null {
   if (!error) return null
   if (error.kind === 'load_exam') {
@@ -104,6 +120,12 @@ export function resolvePracticeRetryAction(
       type: 'load_exam',
       examId: error.examId,
       isSwitch: error.isSwitch,
+    }
+  }
+  if (error.kind === 'finish_practice') {
+    return {
+      type: 'finish_practice',
+      examId: error.examId,
     }
   }
   const latestSelection = currentSelections[error.questionId]

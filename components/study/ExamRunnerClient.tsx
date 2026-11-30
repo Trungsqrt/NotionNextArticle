@@ -17,7 +17,12 @@ export default function ExamRunnerClient({
   const exam = useMockExamSession({ examId, userId })
 
   useMockExamKeyboardShortcuts({
-    enabled: !exam.loading && Boolean(exam.session) && !exam.result && !exam.submitting,
+    enabled:
+      !exam.loading &&
+      Boolean(exam.session) &&
+      !exam.result &&
+      !exam.submitting &&
+      !exam.confirmingRestart,
     canGoPrevious: exam.canGoPrevious,
     canGoNext: exam.canGoNext,
     onPrevious: exam.goPrevious,
@@ -36,13 +41,25 @@ export default function ExamRunnerClient({
           className="rounded-card p-6 bg-rose-50/80 dark:bg-rose-950/30 border border-earth-rust/40 dark:border-rose-400/40 text-sm text-earth-rust dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         >
           <span>{exam.error}</span>
-          <button
-            type="button"
-            onClick={exam.startExam}
-            className="self-start sm:self-auto px-4 py-2 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none shrink-0"
-          >
-            Try Again
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {exam.submitErrorCode === 'AUTH_REQUIRED' && (
+              <a
+                href="/study/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2 rounded-zen text-xs font-medium bg-matcha-500 hover:bg-matcha-600 text-white no-underline transition-colors duration-150 motion-reduce:transition-none"
+              >
+                Sign In Again
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={exam.startExam}
+              className="self-start sm:self-auto px-4 py-2 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none shrink-0"
+            >
+              Try Again
+            </button>
+          </div>
         </div>
         <StudyLink
           href="/study/exams"
@@ -81,11 +98,18 @@ export default function ExamRunnerClient({
       deadlineReached={exam.deadlineReached}
       submitting={exam.submitting}
       error={exam.error}
+      submitErrorCode={exam.submitErrorCode}
       canRetrySubmit={exam.canRetrySubmit}
+      confirmingRestart={exam.confirmingRestart}
       canGoPrevious={exam.canGoPrevious}
       canGoNext={exam.canGoNext}
       onSubmit={exam.handleSubmit}
       onRetake={exam.startExam}
+      onRequestRestart={exam.requestRestart}
+      onCancelRestart={exam.cancelRestart}
+      onConfirmRestart={() => {
+        void exam.confirmRestart()
+      }}
       onToggleOption={exam.toggleOption}
       onToggleFlag={exam.toggleFlag}
       onSelectQuestion={exam.selectQuestion}

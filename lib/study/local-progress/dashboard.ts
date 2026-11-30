@@ -30,7 +30,7 @@ export interface ExamDashboardMetrics {
     accuracyPercent: number | null
     hasOngoingAttempt: boolean
     hasCompletedSummary: boolean
-    actionLabel: 'Start Practice' | 'Continue Practice' | 'Review Practice'
+    actionLabel: 'Start Practice' | 'Continue Practice' | 'Review Practice' | 'Practice Again'
   }
   mockExam: {
     status: MockExamCollectionStatus
@@ -53,8 +53,10 @@ export interface DashboardOverviewMetrics {
 export function computeDashboardOverview(
   userId: string,
   exams: readonly DashboardExamItem[],
-  storage: StorageLike | null = getDefaultStorage()
+  storage: StorageLike | null = getDefaultStorage(),
+  options?: { includeUnfinishedAttempts?: boolean }
 ): DashboardOverviewMetrics {
+  const includeUnfinishedAttempts = options?.includeUnfinishedAttempts ?? true
   let completedPracticeCount = 0
   let completedMockExamCount = 0
   let latestPracticeAccuracy: number | null = null
@@ -62,15 +64,17 @@ export function computeDashboardOverview(
   let bestExamScore: number | null = null
 
   const examMetrics: ExamDashboardMetrics[] = exams.map((exam) => {
-    const attempt = readPracticeAttempt(userId, exam.examId, storage)
+    const attempt = includeUnfinishedAttempts
+      ? readPracticeAttempt(userId, exam.examId, storage)
+      : null
     const completedSummary = readPracticeSummary(userId, exam.examId, storage)
     const examSummary = readMockExamSummary(userId, exam.examId, storage)
 
     const totalQuestions = exam.questionCount
 
-    // Derive Practice status: ongoing attempt takes precedence when actively in progress,
-    // while completed summaries preserve Completed status even after Restart Practice
-    // clears an active attempt without starting a new one.
+    // Derive Practice status: when `includeUnfinishedAttempts` is false (Dashboard UI),
+    // only explicitly completed Practice summaries are displayed so unfinished or
+    // abandoned attempts never show Resume actions or appear as completed.
     const attemptCheckedEntries = attempt ? Object.entries(attempt.checkedResults) : []
     const attemptCheckedCount = attemptCheckedEntries.length
     const attemptCorrectCount = attemptCheckedEntries.filter(([, ok]) => ok).length
@@ -80,7 +84,8 @@ export function computeDashboardOverview(
     let practiceStatus: PracticeCollectionStatus = 'not_started'
     let checkedCount = 0
     let accuracyPercent: number | null = null
-    let actionLabel: 'Start Practice' | 'Continue Practice' | 'Review Practice' = 'Start Practice'
+    let actionLabel: 'Start Practice' | 'Continue Practice' | 'Review Practice' | 'Practice Again' =
+      'Start Practice'
 
     if (attempt && attemptCheckedCount > 0 && !attemptAllGraded) {
       practiceStatus = 'in_progress'
@@ -94,9 +99,12 @@ export function computeDashboardOverview(
       actionLabel = 'Review Practice'
     } else if (completedSummary) {
       practiceStatus = 'completed'
-      checkedCount = totalQuestions > 0 ? totalQuestions : completedSummary.completedCount
+      checkedCount =
+        completedSummary.completedCount > 0
+          ? Math.min(completedSummary.completedCount, totalQuestions || completedSummary.completedCount)
+          : 0
       accuracyPercent = completedSummary.accuracyPercent
-      actionLabel = 'Review Practice'
+      actionLabel = includeUnfinishedAttempts ? 'Review Practice' : 'Practice Again'
     }
 
     if (practiceStatus === 'completed' || completedSummary) {

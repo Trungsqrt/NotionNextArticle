@@ -170,9 +170,13 @@ export default function StudyDashboardClient({
     // Reference storageVersion so cross-tab updates recompute cleanly
     void storageVersion
     if (!storageReady) {
-      return computeDashboardOverview(userId, catalog.exams, null)
+      return computeDashboardOverview(userId, catalog.exams, null, {
+        includeUnfinishedAttempts: false,
+      })
     }
-    return computeDashboardOverview(userId, catalog.exams)
+    return computeDashboardOverview(userId, catalog.exams, undefined, {
+      includeUnfinishedAttempts: false,
+    })
   }, [catalog, userId, storageReady, storageVersion])
 
   if (status === 'loading' && !catalog) {
@@ -350,9 +354,15 @@ export default function StudyDashboardClient({
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[0.78rem] text-ink-500 dark:text-sage-400">
                       <span className="font-mono text-xs tabular-nums">
-                        {practice.checkedCount}/{practice.totalQuestions} checked
-                        {practice.accuracyPercent !== null && (
-                          <> · {practice.accuracyPercent}% accuracy</>
+                        {practice.status === 'completed' ? (
+                          <>
+                            {practice.checkedCount}/{practice.totalQuestions} answered
+                            {practice.accuracyPercent !== null && (
+                              <> · {practice.accuracyPercent}% accuracy</>
+                            )}
+                          </>
+                        ) : (
+                          'No completed practice yet'
                         )}
                       </span>
                       <StudyLink

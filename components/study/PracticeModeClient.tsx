@@ -12,6 +12,7 @@ import {
   PracticeCompletionSyncNotice,
   PracticeErrorBanner,
   PracticeFilterBar,
+  PracticeStartOverConfirmBanner,
 } from './practice/PracticeBanners'
 import PracticeQuestionCard from './practice/PracticeQuestionCard'
 import { usePracticeSession } from './practice/usePracticeSession'
@@ -42,21 +43,26 @@ export default function PracticeModeClient({
       !session.isInitialError &&
       !session.isSwitching &&
       !session.isCompleted &&
+      !session.confirmingStartOver &&
       !examMenuOpen &&
       session.currentQ !== null,
     currentQuestionId: session.currentQ?.questionId ?? null,
     currentGraded: session.currentGraded,
     hasCurrentSelection: session.hasCurrentSelection,
     isChecking: session.checkingId !== null,
+    isFinishing: session.isFinishing,
     canGoPrevious: session.canGoPrevious,
     canGoNext: session.canGoNext,
+    showFinishPractice: session.showFinishPractice,
     canFinishPractice: session.canFinishPractice,
     onPrevious: session.goPrevious,
     onNext: session.goNext,
     onCheckAnswer: (questionId) => {
       void session.checkAnswer(questionId)
     },
-    onFinishPractice: session.finishPractice,
+    onFinishPractice: () => {
+      void session.finishPractice()
+    },
   })
 
   if (exams.length === 0) {
@@ -76,7 +82,7 @@ export default function PracticeModeClient({
             Practice Mode
           </h1>
           <p className="text-[0.82rem] text-ink-400 dark:text-sage-500 mt-1 mb-0">
-            Immediate feedback and explanations. Practice checks remain separate from FSRS memory ratings.
+            Optional instant feedback or finish at your own pace. Practice stays separate from FSRS memory ratings.
           </p>
         </div>
 
@@ -90,7 +96,7 @@ export default function PracticeModeClient({
         />
       </div>
 
-      {/* ── Filter Tabs & Progress ── */}
+      {/* ── Filter Tabs, Answered Progress & Session Controls ── */}
       {!session.isCompleted && (
         <PracticeFilterBar
           filter={session.filter}
@@ -98,9 +104,24 @@ export default function PracticeModeClient({
           summary={session.summary}
           isInitialLoading={session.isInitialLoading}
           isSwitching={session.isSwitching}
+          isFinishing={session.isFinishing}
+          hasActiveProgress={session.hasActiveProgress}
+          canFinishPractice={session.canFinishPractice}
           showViewSummary={session.showViewSummary}
           onSelectFilter={session.selectFilter}
           onViewSummary={session.openSummary}
+          onRequestStartOver={session.requestStartOver}
+          onFinishPractice={() => {
+            void session.finishPractice()
+          }}
+        />
+      )}
+
+      {/* ── Start Over Confirmation Banner ── */}
+      {session.confirmingStartOver && !session.isCompleted && (
+        <PracticeStartOverConfirmBanner
+          onConfirm={session.confirmStartOver}
+          onCancel={session.cancelStartOver}
         />
       )}
 
@@ -127,12 +148,15 @@ export default function PracticeModeClient({
         <LocalStorageWarningBanner onRetry={session.retryLocalSave} />
       )}
 
-      {/* ── Exam Load / Switch / Check Answer Error Banner ── */}
+      {/* ── Exam Load / Switch / Check Answer / Finish Practice Error Banner ── */}
       {session.practiceError && (
         <PracticeErrorBanner
           error={session.practiceError}
           retryDisabled={
-            session.isInitialLoading || session.isSwitching || session.checkingId !== null
+            session.isInitialLoading ||
+            session.isSwitching ||
+            session.checkingId !== null ||
+            session.isFinishing
           }
           onRetry={session.retryError}
           onDismiss={session.dismissError}
@@ -159,11 +183,14 @@ export default function PracticeModeClient({
         <PracticeCompletion
           examTitle={session.currentExamTitle}
           accuracyPercent={session.summary.accuracyPercent}
-          completedCount={session.summary.completedCount}
+          answeredCount={session.summary.answeredCount}
           totalQuestions={session.summary.totalQuestions}
           correctCount={session.summary.correctCount}
           incorrectCount={session.summary.incorrectCount}
+          skippedCount={session.summary.skippedCount}
           bookmarkedCount={session.summary.bookmarkedCount}
+          questions={session.allQuestions}
+          results={session.results}
           onReviewIncorrect={session.reviewIncorrect}
           onReviewBookmarked={session.reviewBookmarked}
           onRestart={session.restartPractice}
@@ -182,6 +209,7 @@ export default function PracticeModeClient({
           graded={session.results[session.currentQ.questionId]}
           isChecking={session.checkingId === session.currentQ.questionId}
           isAnyCheckInFlight={session.checkingId !== null}
+          isFinishing={session.isFinishing}
           isSwitching={session.isSwitching}
           isBookmarked={Boolean(session.bookmarks[session.currentQ.questionId])}
           bookmarkSync={session.bookmarkSync}
@@ -193,14 +221,16 @@ export default function PracticeModeClient({
           showUnansweredPrompt={session.showUnansweredPrompt}
           summary={session.summary}
           onToggleOption={session.toggleOption}
-          onCheckAnswer={(questionId, overrideSelected, options) => {
-            void session.checkAnswer(questionId, overrideSelected, options)
+          onCheckAnswer={(questionId, overrideSelected) => {
+            void session.checkAnswer(questionId, overrideSelected)
           }}
           onToggleBookmark={session.toggleBookmark}
           onRetryBookmarkSync={session.retryBookmarkSync}
           onPrevious={session.goPrevious}
           onNext={session.goNext}
-          onFinishPractice={session.finishPractice}
+          onFinishPractice={() => {
+            void session.finishPractice()
+          }}
           onGoToFirstUnanswered={session.goToFirstUnanswered}
         />
       )}
