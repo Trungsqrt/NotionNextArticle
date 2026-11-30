@@ -9,8 +9,10 @@ export interface UsePracticeKeyboardShortcutsParams {
   currentGraded: boolean
   hasCurrentSelection: boolean
   isChecking: boolean
+  isFinishing: boolean
   canGoPrevious: boolean
   canGoNext: boolean
+  showFinishPractice: boolean
   canFinishPractice: boolean
   onPrevious: () => void
   onNext: () => void
@@ -19,11 +21,11 @@ export interface UsePracticeKeyboardShortcutsParams {
 }
 
 /**
- * Registers Practice Mode keyboard shortcuts:
+ * Registers Practice Mode keyboard shortcuts consistent with optional Check Answer:
  * - ArrowLeft / ArrowRight: Previous / Next question
- * - Enter (Smart Enter): Check Answer (if ungraded with selection), Next (if graded),
- *   or Finish Practice (on final graded question in the All view)
- * - Space: Check Answer (if ungraded with selection)
+ * - Enter (Smart Enter): Next question (whether unanswered, answered-unchecked, or
+ *   checked), or Finish Practice on the final question of the All view
+ * - Space: Optional Check Answer when an unchecked selection is present
  */
 export function usePracticeKeyboardShortcuts({
   enabled,
@@ -31,8 +33,10 @@ export function usePracticeKeyboardShortcuts({
   currentGraded,
   hasCurrentSelection,
   isChecking,
+  isFinishing,
   canGoPrevious,
   canGoNext,
+  showFinishPractice,
   canFinishPractice,
   onPrevious,
   onNext,
@@ -46,6 +50,7 @@ export function usePracticeKeyboardShortcuts({
 
     function onKeyDown(e: KeyboardEvent) {
       if (shouldIgnoreStudyShortcut(e)) return
+      if (isFinishing) return
 
       if (e.key === 'ArrowLeft') {
         if (!canGoPrevious) return
@@ -62,15 +67,10 @@ export function usePracticeKeyboardShortcuts({
       }
 
       if (e.key === 'Enter') {
-        if (!currentGraded) {
-          if (hasCurrentSelection && !isChecking) {
-            e.preventDefault()
-            onCheckAnswer(currentQuestionId!)
-          }
-        } else if (canGoNext) {
+        if (canGoNext) {
           e.preventDefault()
           onNext()
-        } else if (canFinishPractice) {
+        } else if (showFinishPractice && canFinishPractice && !isChecking) {
           e.preventDefault()
           onFinishPractice()
         }
@@ -93,8 +93,10 @@ export function usePracticeKeyboardShortcuts({
     currentGraded,
     hasCurrentSelection,
     isChecking,
+    isFinishing,
     canGoPrevious,
     canGoNext,
+    showFinishPractice,
     canFinishPractice,
     onPrevious,
     onNext,

@@ -8,6 +8,7 @@ import {
 } from '../../../../../lib/study/auth/security'
 import { getStudyAuthConfig } from '../../../../../lib/study/config'
 import { createNotionStudyRepositories, DataIntegrityError } from '../../../../../lib/study/repositories'
+import { stableIdSchema } from '../../../../../lib/study/schemas'
 import {
   ExamSubmissionError,
   submitExamSession,
@@ -18,6 +19,7 @@ export const dynamic = 'force-dynamic'
 const submitBodySchema = z.object({
   examToken: z.string().min(20).max(20000),
   answers: z.record(z.string(), z.array(z.string().trim().min(1).max(16)).max(10)),
+  expectedUserId: stableIdSchema.optional(),
 })
 
 export async function POST(request: Request) {
@@ -44,6 +46,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid exam submission payload' }, { status: 400, headers: NO_STORE_PRIVATE_HEADERS })
   }
 
+  if (parsed.data.expectedUserId && parsed.data.expectedUserId !== guard.user.userId) {
+    return NextResponse.json(
+      {
+        error:
+          'This exam belongs to a different account. Sign in with the original account in a new tab, or start a new exam.',
+        code: 'EXAM_USER_MISMATCH',
+      },
+      { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  }
+
   try {
     const authConfig = getStudyAuthConfig()
     const repos = createNotionStudyRepositories()
@@ -56,12 +69,18 @@ export async function POST(request: Request) {
       },
       repos
     )
-    return NextResponse.json(graded, { status: 200, headers: NO_STORE_PRIVATE_HEADERS })
+    return NextResponse.json(
+      { ...graded, userId: guard.user.userId },
+      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+    )
   } catch (err) {
     if (err instanceof ExamSubmissionError) {
       return NextResponse.json(
         {
-          error: err.code === 'EXAM_USER_MISMATCH' ? 'Forbidden' : err.message,
+          error:
+            err.code === 'EXAM_USER_MISMATCH'
+              ? 'This exam belongs to a different account. Sign in with the original account in a new tab, or start a new exam.'
+              : err.message,
           code: err.code,
         },
         { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }

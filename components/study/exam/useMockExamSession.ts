@@ -13,6 +13,10 @@ import {
   type MockExamController,
   type MockExamControllerState,
 } from '../../../lib/study/exam-session'
+import { useStudyNavigation } from '../StudyNavigationContext'
+
+const LEAVE_MOCK_EXAM_WARNING =
+  'You have an active mock exam attempt in progress. Leaving this page will discard your current attempt. Previously completed exam summaries will not be affected.'
 
 export interface UseMockExamSessionParams {
   examId: string
@@ -29,6 +33,7 @@ export interface MockExamSessionState {
   canRetrySubmit: boolean
   deadlineReached: boolean
   storageWarning: boolean
+  confirmingRestart: boolean
   currentIdx: number
   currentQuestion: StudyQuestionPrompt | null
   answers: Record<string, string[]>
@@ -40,6 +45,9 @@ export interface MockExamSessionState {
 
   // Actions
   startExam: () => Promise<void>
+  requestRestart: () => void
+  cancelRestart: () => void
+  confirmRestart: () => Promise<void>
   handleSubmit: () => Promise<void>
   retrySaveResult: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
@@ -66,27 +74,34 @@ const INITIAL_UI_STATE: MockExamControllerState = {
 }
 
 /**
- * Owns the Mock Exam client lifecycle: starting a randomized signed session,
+ * Owns the Mock Exam client lifecycle: starting a fresh randomized signed session,
  * running an absolute-deadline countdown timer resilient to background tabs
- * and sleep, triggering automatic expiry submission at most once, tracking
- * answers and flagged questions by stable internal option/question IDs, and
- * submitting to the server for grading and local summary recording.
+ * and sleep, triggering automatic expiry submission at most once, recovering
+ * cleanly from HTTP 401 auth errors without losing answers, tracking answers
+ * and flagged questions by stable internal option/question IDs, and submitting
+ * to the server for grading and local summary recording.
  */
 export function useMockExamSession({
   examId,
   userId,
 }: UseMockExamSessionParams): MockExamSessionState {
   const [state, setState] = useState<MockExamControllerState>(INITIAL_UI_STATE)
+  const [confirmingRestart, setConfirmingRestart] = useState(false)
   const controllerRef = useRef<MockExamController | null>(null)
   const userIdRef = useRef(userId)
   userIdRef.current = userId
+  const hasActiveUnfinishedAttemptRef = useRef(false)
+  const { registerNavigationGuard } = useStudyNavigation()
+
+  hasActiveUnfinishedAttemptRef.current = Boolean(state.session && !state.result)
 
   useEffect(() => {
+    const ownerUserId = userIdRef.current
     const controller = createMockExamController({
       examId,
+      expectedUserId: ownerUserId,
       onRecordResult: (graded) =>
-        saveMockExamResult(userIdRef.current, examId, graded, undefined, graded.submittedAt)
-          .persisted,
+        saveMockExamResult(ownerUserId, examId, graded, undefined, graded.submittedAt).persisted,
       onStateChange: (next) => {
         setState(next)
       },
@@ -101,6 +116,23 @@ export function useMockExamSession({
       }
     }
   }, [examId])
+
+  // Lightweight navigation guard + best-effort beforeunload warning while exam is active
+  useEffect(() => {
+    const unregister = registerNavigationGuard(() =>
+      hasActiveUnfinishedAttemptRef.current ? LEAVE_MOCK_EXAM_WARNING : null
+    )
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      if (!hasActiveUnfinishedAttemptRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      unregister()
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [registerNavigationGuard])
 
   // Absolute-deadline countdown timer + tab visibility / device wake resync
   const activeSessionToken = state.session?.examToken ?? null
@@ -151,10 +183,26 @@ export function useMockExamSession({
   }, [activeSessionToken, hasResult])
 
   const startExam = useCallback(async () => {
+    setConfirmingRestart(false)
+    await controllerRef.current?.startExam()
+  }, [])
+
+  const requestRestart = useCallback(() => {
+    if (state.submitting) return
+    setConfirmingRestart(true)
+  }, [state.submitting])
+
+  const cancelRestart = useCallback(() => {
+    setConfirmingRestart(false)
+  }, [])
+
+  const confirmRestart = useCallback(async () => {
+    setConfirmingRestart(false)
     await controllerRef.current?.startExam()
   }, [])
 
   const handleSubmit = useCallback(async () => {
+    setConfirmingRestart(false)
     await controllerRef.current?.submitExam()
   }, [])
 
@@ -203,6 +251,7 @@ export function useMockExamSession({
     canRetrySubmit: state.canRetrySubmit,
     deadlineReached: state.deadlineReached,
     storageWarning: state.storageWarning,
+    confirmingRestart,
     currentIdx: state.currentIdx,
     currentQuestion,
     answers: state.answers,
@@ -212,6 +261,9 @@ export function useMockExamSession({
     canGoPrevious,
     canGoNext,
     startExam,
+    requestRestart,
+    cancelRestart,
+    confirmRestart,
     handleSubmit,
     retrySaveResult,
     toggleOption,

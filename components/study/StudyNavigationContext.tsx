@@ -29,6 +29,11 @@ interface StudyNavigationContextValue {
   isNavigating: boolean
   navigate: (href: string) => void
   clearPending: () => void
+  /**
+   * Registers a lightweight confirmation guard checked before in-app Study
+   * navigation. Returning a non-empty string prompts the user before leaving.
+   */
+  registerNavigationGuard: (guard: () => string | null) => () => void
 }
 
 const StudyNavigationContext = createContext<StudyNavigationContextValue | null>(null)
@@ -57,6 +62,14 @@ export function StudyNavigationProvider({ children }: { children: ReactNode }) {
   const [isTransitionPending, startTransition] = useTransition()
   const transitionSeenRef = useRef(false)
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const navigationGuardsRef = useRef<Set<() => string | null>>(new Set())
+
+  const registerNavigationGuard = useCallback((guard: () => string | null) => {
+    navigationGuardsRef.current.add(guard)
+    return () => {
+      navigationGuardsRef.current.delete(guard)
+    }
+  }, [])
 
   const clearSafetyTimer = useCallback(() => {
     if (safetyTimerRef.current !== null) {
@@ -117,6 +130,20 @@ export function StudyNavigationProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      // Check active attempt navigation guards before leaving the current route
+      if (typeof window !== 'undefined' && navigationGuardsRef.current.size > 0) {
+        for (const guard of navigationGuardsRef.current) {
+          const warningMessage = guard()
+          if (warningMessage) {
+            const confirmed = window.confirm(warningMessage)
+            if (!confirmed) {
+              return
+            }
+            break
+          }
+        }
+      }
+
       clearSafetyTimer()
       transitionSeenRef.current = false
       setPendingHref(href)
@@ -138,8 +165,9 @@ export function StudyNavigationProvider({ children }: { children: ReactNode }) {
       isNavigating: Boolean(pendingHref) || isTransitionPending,
       navigate,
       clearPending,
+      registerNavigationGuard,
     }),
-    [pendingHref, isTransitionPending, navigate, clearPending]
+    [pendingHref, isTransitionPending, navigate, clearPending, registerNavigationGuard]
   )
 
   return (
@@ -160,6 +188,7 @@ export function useStudyNavigation(): StudyNavigationContextValue {
       isNavigating: false,
       navigate: () => {},
       clearPending: () => {},
+      registerNavigationGuard: () => () => {},
     }
   }
   return ctx

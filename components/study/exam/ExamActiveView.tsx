@@ -2,6 +2,7 @@
 
 import type { StudyQuestionPrompt } from '../../../lib/study/types'
 import type { StartedExamSession } from '../../../lib/study/services/exam-service'
+import type { ExamSubmitErrorCode } from '../../../lib/study/exam-session'
 import { getOptionDisplayLabel } from '../../../lib/study/exam-shuffle'
 import StudyRichText from '../StudyRichText'
 import { ZenPendingDot } from '../StudySkeletons'
@@ -24,11 +25,16 @@ export interface ExamActiveViewProps {
   deadlineReached: boolean
   submitting: boolean
   error: string
+  submitErrorCode: ExamSubmitErrorCode | null
   canRetrySubmit: boolean
+  confirmingRestart: boolean
   canGoPrevious: boolean
   canGoNext: boolean
   onSubmit: () => void
   onRetake: () => void
+  onRequestRestart: () => void
+  onCancelRestart: () => void
+  onConfirmRestart: () => void
   onToggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   onToggleFlag: (questionId: string) => void
   onSelectQuestion: (index: number) => void
@@ -52,11 +58,16 @@ export function ExamActiveView({
   deadlineReached,
   submitting,
   error,
+  submitErrorCode,
   canRetrySubmit,
+  confirmingRestart,
   canGoPrevious,
   canGoNext,
   onSubmit,
   onRetake,
+  onRequestRestart,
+  onCancelRestart,
+  onConfirmRestart,
   onToggleOption,
   onToggleFlag,
   onSelectQuestion,
@@ -65,6 +76,8 @@ export function ExamActiveView({
 }: ExamActiveViewProps) {
   const answersLocked = submitting || deadlineReached
   const terminalSubmitError = Boolean(error && !canRetrySubmit)
+  const showSignInAgain =
+    submitErrorCode === 'AUTH_REQUIRED' || submitErrorCode === 'EXAM_USER_MISMATCH'
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-study-feedback">
@@ -82,13 +95,21 @@ export function ExamActiveView({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div
             aria-label="Remaining time"
             className="px-3 py-1.5 rounded-zen font-mono text-sm bg-rice-paper-200/80 dark:bg-tea-slate-200 border border-rice-paper-400/70 dark:border-tea-slate-50/60 text-ink-700 dark:text-sage-100"
           >
             {formatTimer(remainingSeconds)}
           </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onRequestRestart}
+            className="px-3 py-2 rounded-zen text-xs font-medium text-ink-500 dark:text-sage-400 hover:text-ink-700 dark:hover:text-sage-200 border border-rice-paper-400/75 dark:border-tea-slate-50/60 hover:border-earth-rust/50 disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none"
+          >
+            Start Over
+          </button>
           <button
             type="button"
             disabled={submitting || terminalSubmitError}
@@ -102,31 +123,74 @@ export function ExamActiveView({
         </div>
       </div>
 
+      {confirmingRestart && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm restarting mock exam"
+          className="rounded-zen px-4 py-3 bg-rice-paper-50/95 dark:bg-tea-slate-200/80 border border-earth-rust/40 dark:border-rose-400/40 text-xs text-ink-600 dark:text-sage-200 flex flex-wrap items-center justify-between gap-3 animate-study-feedback"
+        >
+          <span>
+            Your current mock exam attempt will be discarded and a new randomized exam will start.
+            Your previously completed exam summaries will not be affected.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onConfirmRestart}
+              className="px-3 py-1 rounded-zen font-medium bg-earth-rust text-white hover:opacity-90 disabled:opacity-50 transition-opacity duration-150 motion-reduce:transition-none"
+            >
+              Discard &amp; Start Over
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onCancelRestart}
+              className="px-2.5 py-1 rounded-zen font-medium text-ink-500 dark:text-sage-300 border border-rice-paper-400/70 dark:border-tea-slate-50/60 hover:text-ink-700 dark:hover:text-sage-100"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
-          className="rounded-zen px-4 py-3 bg-rose-50/80 dark:bg-rose-950/30 border border-earth-rust/40 dark:border-rose-400/40 text-sm text-earth-rust dark:text-rose-200 flex items-center justify-between gap-3"
+          className="rounded-zen px-4 py-3 bg-rose-50/80 dark:bg-rose-950/30 border border-earth-rust/40 dark:border-rose-400/40 text-sm text-earth-rust dark:text-rose-200 flex flex-wrap items-center justify-between gap-3"
         >
           <span>{error}</span>
-          {canRetrySubmit ? (
-            <button
-              type="button"
-              onClick={onSubmit}
-              disabled={submitting}
-              className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
-            >
-              Retry Submit
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onRetake}
-              disabled={submitting}
-              className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
-            >
-              Start New Exam
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {showSignInAgain && (
+              <a
+                href="/study/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1 rounded-zen text-xs font-medium bg-matcha-500 hover:bg-matcha-600 text-white no-underline transition-colors duration-150 motion-reduce:transition-none"
+              >
+                Sign In Again
+              </a>
+            )}
+            {canRetrySubmit ? (
+              <button
+                type="button"
+                onClick={onSubmit}
+                disabled={submitting}
+                className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
+              >
+                Retry Submit
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRetake}
+                disabled={submitting}
+                className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
+              >
+                Start New Exam
+              </button>
+            )}
+          </div>
         </div>
       )}
 
