@@ -75,6 +75,7 @@ export default function ExamRunnerClient({
     return (
       <ExamResultsReview
         result={exam.result}
+        userId={userId}
         storageWarning={exam.storageWarning}
         onRetrySaveResult={exam.retrySaveResult}
         onRetake={exam.startExam}

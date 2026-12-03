@@ -59,6 +59,7 @@ export interface PracticeBookmarksHandle {
   }
   setActiveQuestion: (questionId: string | null) => void
   toggleBookmark: (questionId: string) => void
+  bookmarkQuestions: (questionIds: readonly string[]) => void
   retryBookmarkSync: () => void
   importLegacyBookmarks: (examId: string, questionIds: string[]) => Promise<void>
   dismissLegacyImport: () => void
@@ -202,6 +203,11 @@ export function usePracticeBookmarks({
     bookmarkSyncRef.current?.toggle(questionId)
   }, [])
 
+  const bookmarkQuestions = useCallback((questionIds: readonly string[]) => {
+    if (questionIds.length === 0) return
+    bookmarkSyncRef.current?.enqueueMany(questionIds, 'add')
+  }, [])
+
   const retryBookmarkSync = useCallback(() => {
     void bookmarkSyncRef.current?.retry()
   }, [])
@@ -271,6 +277,7 @@ export function usePracticeBookmarks({
     initializeForExam,
     setActiveQuestion,
     toggleBookmark,
+    bookmarkQuestions,
     retryBookmarkSync,
     importLegacyBookmarks,
     dismissLegacyImport,
