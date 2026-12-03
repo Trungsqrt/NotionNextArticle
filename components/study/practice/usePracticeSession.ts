@@ -120,6 +120,7 @@ export interface PracticeSessionState {
   confirmStartOver: () => void
   restartPractice: () => void
   toggleBookmark: (questionId: string) => void
+  bookmarkQuestions: (questionIds: readonly string[]) => void
   retryBookmarkSync: () => void
   importLegacyBookmarks: (examId: string, questionIds: string[]) => Promise<void>
   dismissLegacyImport: () => void
@@ -988,6 +989,7 @@ export function usePracticeSession({
     confirmStartOver,
     restartPractice,
     toggleBookmark: bookmarksApi.toggleBookmark,
+    bookmarkQuestions: bookmarksApi.bookmarkQuestions,
     retryBookmarkSync: bookmarksApi.retryBookmarkSync,
     importLegacyBookmarks: bookmarksApi.importLegacyBookmarks,
     dismissLegacyImport: bookmarksApi.dismissLegacyImport,

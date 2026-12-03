@@ -9,7 +9,6 @@ import PracticeExamSelector from './practice/PracticeExamSelector'
 import {
   LegacyBookmarkImportBanner,
   LocalStorageWarningBanner,
-  PracticeCompletionSyncNotice,
   PracticeErrorBanner,
   PracticeFilterBar,
   PracticeStartOverConfirmBanner,
@@ -138,11 +137,6 @@ export default function PracticeModeClient({
         />
       )}
 
-      {/* ── Bookmark Sync Warning on Completion Screen ── */}
-      {session.isCompleted && session.bookmarkSync.status === 'not_synced' && (
-        <PracticeCompletionSyncNotice onRetry={session.retryBookmarkSync} />
-      )}
-
       {/* ── Non-blocking LocalStorage Persistence Warning ── */}
       {session.localStorageWarning && (
         <LocalStorageWarningBanner onRetry={session.retryLocalSave} />
@@ -181,6 +175,7 @@ export default function PracticeModeClient({
         </div>
       ) : session.isCompleted && session.payload ? (
         <PracticeCompletion
+          examId={session.activeExamId}
           examTitle={session.currentExamTitle}
           accuracyPercent={session.summary.accuracyPercent}
           answeredCount={session.summary.answeredCount}
@@ -191,8 +186,10 @@ export default function PracticeModeClient({
           bookmarkedCount={session.summary.bookmarkedCount}
           questions={session.allQuestions}
           results={session.results}
-          onReviewIncorrect={session.reviewIncorrect}
-          onReviewBookmarked={session.reviewBookmarked}
+          bookmarkSync={session.bookmarkSync}
+          onToggleBookmark={session.toggleBookmark}
+          onBookmarkAllIncorrect={session.bookmarkQuestions}
+          onRetryBookmarkSync={session.retryBookmarkSync}
           onRestart={session.restartPractice}
           disabled={session.isSwitching}
         />

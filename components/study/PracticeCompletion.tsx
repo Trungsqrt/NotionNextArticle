@@ -1,11 +1,20 @@
 'use client'
 
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { StudyQuestionPrompt } from '../../lib/study/types'
-import StudyRichText from './StudyRichText'
+import type { BookmarkSyncSnapshot } from '../../lib/study/bookmark-sync'
+import {
+  buildActiveRecallExamHref,
+  buildPracticeReviewItems,
+  getDefaultReviewFilter,
+  type ResultReviewFilter,
+} from '../../lib/study/result-review'
 import { StudyLink } from './StudyNavigationContext'
+import ResultReviewSection from './ResultReviewSection'
 import type { PracticeResultEntry } from './practice/types'
 
-interface PracticeCompletionProps {
+export interface PracticeCompletionProps {
+  examId: string
   examTitle: string
   accuracyPercent: number
   answeredCount: number
@@ -16,8 +25,10 @@ interface PracticeCompletionProps {
   bookmarkedCount: number
   questions: readonly StudyQuestionPrompt[]
   results: Readonly<Record<string, PracticeResultEntry>>
-  onReviewIncorrect: () => void
-  onReviewBookmarked: () => void
+  bookmarkSync: BookmarkSyncSnapshot
+  onToggleBookmark: (questionId: string) => void
+  onBookmarkAllIncorrect: (questionIds: readonly string[]) => void
+  onRetryBookmarkSync: () => void
   onRestart: () => void
   disabled?: boolean
 }
@@ -27,32 +38,14 @@ const RING_STROKE = 7
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
-function getReviewOptionStyle(isCorrectOpt: boolean, isWrongSelection: boolean): {
-  optionTone: string
-  badgeTone: string
-} {
-  if (isCorrectOpt) {
-    return {
-      optionTone:
-        'bg-matcha-50/85 dark:bg-matcha-900/35 border-matcha-400/80 dark:border-matcha-600/70 text-ink-700 dark:text-sage-100',
-      badgeTone: 'bg-matcha-600 dark:bg-matcha-500 text-white',
-    }
-  }
-  if (isWrongSelection) {
-    return {
-      optionTone:
-        'bg-earth-rust/[0.09] dark:bg-earth-rust/[0.18] border-earth-rust/70 dark:border-earth-rust/75 text-ink-700 dark:text-sage-100',
-      badgeTone: 'bg-earth-rust text-white',
-    }
-  }
-  return {
-    optionTone:
-      'bg-rice-paper-100/60 dark:bg-tea-slate-300/45 border-rice-paper-400/50 dark:border-tea-slate-50/35 text-ink-500 dark:text-sage-400',
-    badgeTone: 'bg-rice-paper-200 dark:bg-tea-slate-100 text-ink-600 dark:text-sage-300',
-  }
+function scrollToSection(el: HTMLElement | null): void {
+  if (!el || typeof window === 'undefined') return
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
 }
 
 export default function PracticeCompletion({
+  examId,
   examTitle,
   accuracyPercent,
   answeredCount,
@@ -63,14 +56,47 @@ export default function PracticeCompletion({
   bookmarkedCount,
   questions,
   results,
-  onReviewIncorrect,
-  onReviewBookmarked,
+  bookmarkSync,
+  onToggleBookmark,
+  onBookmarkAllIncorrect,
+  onRetryBookmarkSync,
   onRestart,
   disabled = false,
 }: PracticeCompletionProps) {
+  const reviewItems = useMemo(
+    () => buildPracticeReviewItems(questions, results),
+    [questions, results]
+  )
+
+  const [activeFilter, setActiveFilter] = useState<ResultReviewFilter>(() =>
+    getDefaultReviewFilter({ incorrect: incorrectCount, skipped: skippedCount })
+  )
+  const [reviewIndex, setReviewIndex] = useState(0)
+  const reviewSectionRef = useRef<HTMLElement>(null)
+
+  // Reset default filter & position when switching exams
+  useEffect(() => {
+    setActiveFilter(
+      getDefaultReviewFilter({ incorrect: incorrectCount, skipped: skippedCount })
+    )
+    setReviewIndex(0)
+  }, [examId, incorrectCount, skippedCount])
+
+  const handleSelectFilter = useCallback((nextFilter: ResultReviewFilter) => {
+    setActiveFilter(nextFilter)
+    setReviewIndex(0)
+  }, [])
+
+  const handleMetricFilterClick = useCallback((nextFilter: ResultReviewFilter) => {
+    setActiveFilter(nextFilter)
+    setReviewIndex(0)
+    scrollToSection(reviewSectionRef.current)
+  }, [])
+
   const clampedAccuracy = Math.max(0, Math.min(100, accuracyPercent))
   const strokeDashoffset =
     RING_CIRCUMFERENCE - (clampedAccuracy / 100) * RING_CIRCUMFERENCE
+  const activeRecallHref = buildActiveRecallExamHref(examId)
 
   return (
     <div className="space-y-8 animate-study-feedback">
@@ -146,7 +172,7 @@ export default function PracticeCompletion({
           )}
         </div>
 
-        {/* ── Summary Metrics ── */}
+        {/* ── Summary Metrics (Correct, Incorrect, Skipped & Bookmarked filter the review below) ── */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
           <div className="rounded-zen py-3.5 px-3 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 border border-rice-paper-400/55 dark:border-tea-slate-50/40">
             <div className="font-serif text-xl font-medium tabular-nums text-ink-700 dark:text-sage-100">
@@ -158,188 +184,123 @@ export default function PracticeCompletion({
             <div className="text-[0.74rem] text-ink-500 dark:text-sage-400 mt-0.5">Answered</div>
           </div>
 
-          <div className="rounded-zen py-3.5 px-3 bg-matcha-50/85 dark:bg-matcha-900/30 border border-matcha-200/75 dark:border-matcha-700/50">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={activeFilter === 'correct'}
+            onClick={() => handleMetricFilterClick('correct')}
+            className={[
+              'rounded-zen py-3.5 px-3 bg-matcha-50/85 dark:bg-matcha-900/30 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-matcha-500/60',
+              activeFilter === 'correct'
+                ? 'border-matcha-500 dark:border-matcha-400 ring-1 ring-matcha-500/25'
+                : 'border-matcha-200/75 dark:border-matcha-700/50 hover:border-matcha-400',
+            ].join(' ')}
+          >
             <div className="font-serif text-xl font-medium tabular-nums text-matcha-700 dark:text-matcha-300">
               {correctCount}
             </div>
             <div className="text-[0.74rem] text-ink-500 dark:text-sage-400 mt-0.5">Correct</div>
-          </div>
+          </button>
 
-          <div className="rounded-zen py-3.5 px-3 bg-earth-rust/[0.07] dark:bg-earth-rust/[0.16] border border-earth-rust/30 dark:border-earth-rust/45">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={activeFilter === 'incorrect'}
+            onClick={() => handleMetricFilterClick('incorrect')}
+            className={[
+              'rounded-zen py-3.5 px-3 bg-earth-rust/[0.07] dark:bg-earth-rust/[0.16] border transition-colors duration-150 motion-reduce:transition-none cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-matcha-500/60',
+              activeFilter === 'incorrect'
+                ? 'border-earth-rust/80 dark:border-earth-rust ring-1 ring-earth-rust/25'
+                : 'border-earth-rust/30 dark:border-earth-rust/45 hover:border-earth-rust/60',
+            ].join(' ')}
+          >
             <div className="font-serif text-xl font-medium tabular-nums text-[#7A4932] dark:text-[#E2BBA2]">
               {incorrectCount}
             </div>
             <div className="text-[0.74rem] text-ink-500 dark:text-sage-400 mt-0.5">Incorrect</div>
-          </div>
+          </button>
 
-          <div className="rounded-zen py-3.5 px-3 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 border border-rice-paper-400/55 dark:border-tea-slate-50/40">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={activeFilter === 'skipped'}
+            onClick={() => handleMetricFilterClick('skipped')}
+            className={[
+              'rounded-zen py-3.5 px-3 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-matcha-500/60',
+              activeFilter === 'skipped'
+                ? 'border-matcha-500 dark:border-matcha-400 ring-1 ring-matcha-500/20'
+                : 'border-rice-paper-400/55 dark:border-tea-slate-50/40 hover:border-matcha-400/70',
+            ].join(' ')}
+          >
             <div className="font-serif text-xl font-medium tabular-nums text-ink-600 dark:text-sage-300">
               {skippedCount}
             </div>
             <div className="text-[0.74rem] text-ink-500 dark:text-sage-400 mt-0.5">Skipped</div>
-          </div>
+          </button>
 
-          <div className="col-span-2 sm:col-span-1 rounded-zen py-3.5 px-3 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 border border-rice-paper-400/55 dark:border-tea-slate-50/40">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={activeFilter === 'bookmarked'}
+            onClick={() => handleMetricFilterClick('bookmarked')}
+            className={[
+              'col-span-2 sm:col-span-1 rounded-zen py-3.5 px-3 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-matcha-500/60',
+              activeFilter === 'bookmarked'
+                ? 'border-matcha-500 dark:border-matcha-400 ring-1 ring-matcha-500/20'
+                : 'border-rice-paper-400/55 dark:border-tea-slate-50/40 hover:border-matcha-400/70',
+            ].join(' ')}
+          >
             <div className="font-serif text-xl font-medium tabular-nums text-ink-700 dark:text-sage-100">
               {bookmarkedCount}
             </div>
             <div className="text-[0.74rem] text-ink-500 dark:text-sage-400 mt-0.5">Bookmarked</div>
-          </div>
+          </button>
         </div>
 
         {/* ── Actions ── */}
-        <div className="pt-2 border-t border-rice-paper-400/60 dark:border-tea-slate-50/40 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={disabled || incorrectCount === 0}
-              onClick={onReviewIncorrect}
-              className="px-4 py-2.5 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-matcha-500 dark:disabled:hover:bg-matcha-600"
-            >
-              Review Incorrect Answers{incorrectCount > 0 ? ` (${incorrectCount})` : ''}
-            </button>
+        <div className="pt-2 border-t border-rice-paper-400/60 dark:border-tea-slate-50/40 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onRestart}
+            className="px-4 py-2 rounded-zen text-[0.82rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40"
+          >
+            Retake Practice
+          </button>
 
-            <button
-              type="button"
-              disabled={disabled || bookmarkedCount === 0}
-              onClick={onReviewBookmarked}
-              className="px-4 py-2.5 rounded-zen text-[0.84rem] font-medium text-ink-700 dark:text-sage-200 bg-rice-paper-100 dark:bg-tea-slate-300/70 border border-rice-paper-400/80 dark:border-tea-slate-50/60 hover:border-matcha-400/70 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Review Bookmarked Questions{bookmarkedCount > 0 ? ` (${bookmarkedCount})` : ''}
-            </button>
-          </div>
+          <StudyLink
+            href={activeRecallHref}
+            className="px-4 py-2 rounded-zen text-[0.82rem] font-medium text-matcha-700 dark:text-matcha-300 bg-matcha-50/90 dark:bg-matcha-900/35 border border-matcha-400/60 dark:border-matcha-600/50 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/55 no-underline transition-colors duration-150 motion-reduce:transition-none"
+          >
+            {bookmarkedCount > 0
+              ? `Open Active Recall (${bookmarkedCount}) →`
+              : 'Open Active Recall →'}
+          </StudyLink>
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={onRestart}
-              className="px-4 py-2 rounded-zen text-[0.82rem] font-medium text-ink-600 dark:text-sage-300 border border-rice-paper-400/80 dark:border-tea-slate-50/60 hover:border-matcha-400/70 hover:text-ink-700 dark:hover:text-sage-100 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40"
-            >
-              Retake Practice
-            </button>
-
-            <StudyLink
-              href="/study"
-              className="px-4 py-2 rounded-zen text-[0.82rem] font-medium text-ink-500 dark:text-sage-400 hover:text-matcha-600 dark:hover:text-matcha-300 no-underline transition-colors duration-150 motion-reduce:transition-none"
-            >
-              Return to Dashboard
-            </StudyLink>
-          </div>
+          <StudyLink
+            href="/study"
+            className="px-4 py-2 rounded-zen text-[0.82rem] font-medium text-ink-500 dark:text-sage-400 hover:text-matcha-600 dark:hover:text-matcha-300 no-underline transition-colors duration-150 motion-reduce:transition-none"
+          >
+            Return to Dashboard
+          </StudyLink>
         </div>
       </section>
 
-      {/* ── Detailed Practice Review (Option Feedback & Explanations) ── */}
-      {questions.length > 0 && (
-        <section aria-label="Detailed practice review" className="space-y-4">
-          <h3 className="font-serif text-lg font-medium text-ink-700 dark:text-sage-100 m-0">
-            Detailed Review
-          </h3>
-          {questions.map((question, idx) => {
-            const item = results[question.questionId]
-            if (!item) return null
-            const selectedSet = new Set(item.selectedOptionIds)
-            const correctSet = new Set(item.correctOptionIds)
-            const feedbackByOptionId = new Map<string, string>(
-              item.optionFeedback.map((fb) => [fb.optionId, fb.feedback])
-            )
-
-            return (
-              <article
-                key={question.questionId}
-                className="rounded-card p-5 sm:p-6 bg-rice-paper-50/90 dark:bg-tea-slate-200/60 border border-rice-paper-400/70 dark:border-tea-slate-50/50 space-y-3.5"
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono text-ink-400 dark:text-sage-500">
-                    Q{idx + 1} · {question.topic}
-                  </span>
-                  <span
-                    className={`font-medium ${
-                      item.isSkipped
-                        ? 'text-ink-400 dark:text-sage-500'
-                        : item.isCorrect
-                          ? 'text-matcha-600 dark:text-matcha-300'
-                          : 'text-earth-rust dark:text-rose-300'
-                    }`}
-                  >
-                    {item.isSkipped ? 'Skipped' : item.isCorrect ? 'Correct' : 'Incorrect'}
-                  </span>
-                </div>
-
-                <StudyRichText
-                  text={question.questionText}
-                  imageRefs={question.imageRefs}
-                  placement="question"
-                  className="font-serif text-base text-ink-700 dark:text-sage-100"
-                />
-
-                <ul className="space-y-2 list-none p-0 m-0">
-                  {question.options.map((opt) => {
-                    const isSelected = selectedSet.has(opt.id)
-                    const isCorrectOpt = correctSet.has(opt.id)
-                    const isWrongSelection = isSelected && !isCorrectOpt
-                    const fbText = feedbackByOptionId.get(opt.id)
-                    const { optionTone, badgeTone } = getReviewOptionStyle(
-                      isCorrectOpt,
-                      isWrongSelection
-                    )
-
-                    return (
-                      <li
-                        key={opt.id}
-                        className={`rounded-zen px-3.5 py-2.5 border text-[0.86rem] ${optionTone}`}
-                      >
-                        <div className="flex items-start gap-2.5">
-                          <span
-                            className={`font-mono text-xs font-semibold px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${badgeTone}`}
-                          >
-                            {opt.id}
-                          </span>
-                          <div className="flex-1 min-w-0">
-                            <StudyRichText
-                              text={opt.text}
-                              imageRefs={question.imageRefs}
-                              placement="option"
-                              optionId={opt.id}
-                            />
-                            {fbText && (
-                              <div className="mt-2 pt-2 border-t border-rice-paper-400/50 dark:border-tea-slate-50/30 text-xs text-ink-500 dark:text-sage-400">
-                                <StudyRichText
-                                  text={fbText}
-                                  imageRefs={question.imageRefs}
-                                  placement="feedback"
-                                  optionId={opt.id}
-                                />
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-
-                <div className="text-xs font-mono text-ink-500 dark:text-sage-400">
-                  Your answer: {item.selectedOptionIds.join(', ') || 'None'} · Correct:{' '}
-                  <strong className="text-matcha-700 dark:text-matcha-300">
-                    {item.correctOptionIds.join(', ')}
-                  </strong>
-                </div>
-
-                {item.explanation && (
-                  <div className="rounded-zen p-3.5 bg-rice-paper-200/60 dark:bg-tea-slate-300/60 text-[0.85rem] leading-relaxed text-ink-600 dark:text-sage-300">
-                    <StudyRichText
-                      text={item.explanation}
-                      imageRefs={question.imageRefs}
-                      placement="explanation"
-                    />
-                  </div>
-                )}
-              </article>
-            )
-          })}
-        </section>
-      )}
+      {/* ── Focused One-Question-At-A-Time Review & Bookmarks (shared Practice controller) ── */}
+      <ResultReviewSection
+        examId={examId}
+        items={reviewItems}
+        activeFilter={activeFilter}
+        reviewIndex={reviewIndex}
+        bookmarkSync={bookmarkSync}
+        disabled={disabled}
+        sectionRef={reviewSectionRef}
+        onSelectFilter={handleSelectFilter}
+        onChangeIndex={setReviewIndex}
+        onToggleBookmark={onToggleBookmark}
+        onBookmarkAllIncorrect={onBookmarkAllIncorrect}
+        onRetryBookmarkSync={onRetryBookmarkSync}
+      />
     </div>
   )
 }

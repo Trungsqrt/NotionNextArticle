@@ -227,6 +227,11 @@ export interface BookmarkSyncController {
   loadFromServer(): Promise<void>
   toggle(questionId: string): void
   enqueue(questionId: string, action: 'add' | 'remove'): void
+  /**
+   * Enqueues multiple question IDs with the same explicit action in one
+   * coalesced batch (1 LocalStorage update, 1 state emission, 1 sync flush).
+   */
+  enqueueMany(questionIds: readonly string[], action: 'add' | 'remove'): number
   flushNow(): Promise<void>
   retry(): Promise<void>
   applyServerSnapshot(questionIds: readonly string[]): void
@@ -753,6 +758,65 @@ export function createBookmarkSyncController(
     emit()
   }
 
+  function enqueueMany(questionIds: readonly string[], action: 'add' | 'remove'): number {
+    if (!isActiveOwner() || questionIds.length === 0) return 0
+
+    const seen = new Set<string>()
+    let queuedCount = 0
+    let mutatedPending = false
+    const nowIso = new Date().toISOString()
+
+    for (const rawId of questionIds) {
+      const cleanId = typeof rawId === 'string' ? rawId.trim() : ''
+      if (!cleanId || seen.has(cleanId)) continue
+      if (validQuestionIds && !validQuestionIds.has(cleanId)) continue
+      seen.add(cleanId)
+
+      // Coalesce back to confirmed server state with 0 network calls when already matching
+      if (loadedFromServer && !inFlightQuestionIds.has(cleanId)) {
+        const serverHas = Boolean(serverBookmarks[cleanId])
+        if (serverHas === (action === 'add')) {
+          if (pendingOps.delete(cleanId)) {
+            mutatedPending = true
+          }
+          continue
+        }
+      }
+
+      // Skip if the exact same desired action is already queued
+      const existingPending = pendingOps.get(cleanId)
+      if (existingPending && existingPending.action === action) {
+        continue
+      }
+
+      pendingOps.set(cleanId, {
+        action,
+        opId: `${controllerId}-${++globalOpSeq}`,
+        updatedAt: nowIso,
+      })
+      queuedCount += 1
+      mutatedPending = true
+    }
+
+    if (!mutatedPending) return 0
+
+    persistOwnPendingOps()
+
+    if (pendingOps.size === 0 && !flushInFlight) {
+      clearDebounceTimer()
+      status = loadFailed ? 'not_synced' : 'idle'
+      errorMessage = loadFailed ? 'Could not load synced bookmarks.' : null
+      emit()
+      return queuedCount
+    }
+
+    status = 'saving'
+    errorMessage = null
+    emit()
+    scheduleFlush(false)
+    return queuedCount
+  }
+
   function enqueue(questionId: string, action: 'add' | 'remove'): void {
     const cleanId = questionId.trim()
     if (!cleanId || !isActiveOwner()) return
@@ -848,6 +912,7 @@ export function createBookmarkSyncController(
     loadFromServer,
     toggle,
     enqueue,
+    enqueueMany,
     flushNow,
     retry,
     applyServerSnapshot,
