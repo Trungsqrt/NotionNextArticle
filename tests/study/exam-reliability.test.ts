@@ -288,7 +288,7 @@ function createDeferred<T>() {
   return { promise, resolve, reject }
 }
 
-describe('Task B1 — Countdown Timer Drift & Deadline Locking', () => {
+describe('Task B1 - Countdown Timer Drift & Deadline Locking', () => {
   it('recalculates remaining time from absolute expiresAt across delayed callbacks, background tabs, and sleep, and clamps at 0', () => {
     const startMs = Date.parse('2026-06-01T10:00:00.000Z')
     const expiresAt = new Date(startMs + 10 * 60_000).toISOString() // 10:10:00.000Z
@@ -391,7 +391,7 @@ describe('Task B1 — Countdown Timer Drift & Deadline Locking', () => {
   })
 })
 
-describe('Task B2 — Auto-Submit Retry Loop Prevention, Concurrency & Expired Handling', () => {
+describe('Task B2 - Auto-Submit Retry Loop Prevention, Concurrency & Expired Handling', () => {
   it('triggers auto-submit at most once on failure, preserves answers & flags, and allows explicit manual retry to succeed', async () => {
     const startMs = Date.parse('2026-06-01T10:00:00.000Z')
     let clockMs = startMs
@@ -573,7 +573,7 @@ describe('Task B2 — Auto-Submit Retry Loop Prevention, Concurrency & Expired H
   })
 })
 
-describe('Task B3 — Retake Session Teardown & Stale Response Protection', () => {
+describe('Task B3 - Retake Session Teardown & Stale Response Protection', () => {
   it('clears the obsolete session immediately on Retake so a failed Retake never reactivates or auto-submits the old session', async () => {
     const startMs = Date.parse('2026-06-01T10:00:00.000Z')
     let clockMs = startMs
@@ -718,7 +718,7 @@ describe('Task B3 — Retake Session Teardown & Stale Response Protection', () =
   })
 })
 
-describe('Task B4 — Server-Side Grading Integrity & Legacy Token Compatibility', () => {
+describe('Task B4 - Server-Side Grading Integrity & Legacy Token Compatibility', () => {
   it('refuses to inflate score when any session question is missing, unpublished, moved, invalid, duplicate, or modified', async () => {
     const nowSec = 1_772_359_200
     const harness = createMutableExamRepos()
@@ -1134,7 +1134,7 @@ describe('Task B4 — Server-Side Grading Integrity & Legacy Token Compatibility
   })
 })
 
-describe('Task B4 — /api/study/exams/submit Route Handler Error Contracts', () => {
+describe('Task B4 - /api/study/exams/submit Route Handler Error Contracts', () => {
   const savedEnv = {
     STUDY_SESSION_SECRET: process.env.STUDY_SESSION_SECRET,
     STUDY_NOTION_TOKEN: process.env.STUDY_NOTION_TOKEN,

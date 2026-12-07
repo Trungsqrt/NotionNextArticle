@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/legacy-bookmarks.ts — Browser-local & legacy bookmark storage
+ * lib/study/local-progress/legacy-bookmarks.ts - Browser-local & legacy bookmark storage
  * ──────────────────────────────────────────────────────────────────────────────────────
  * Handles backward compatibility with earlier browser-local v1 bookmarks and
  * unscoped legacy `study-bookmarks:<examId>` keys. Legacy bookmarks are NEVER

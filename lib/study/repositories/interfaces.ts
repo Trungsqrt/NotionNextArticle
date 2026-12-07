@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/interfaces.ts — Storage-agnostic repository contracts
+ * lib/study/repositories/interfaces.ts - Storage-agnostic repository contracts
  * ────────────────────────────────────────────────────────────────────────────
  * All upper layers (auth, recall, exam, importer) depend ONLY on these
  * interfaces so persistence can later move from Notion to a transactional SQL

@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/bookmark-repo.ts — Notion-backed StudyBookmarkRepository
+ * lib/study/repositories/bookmark-repo.ts - Notion-backed StudyBookmarkRepository
  * ────────────────────────────────────────────────────────────────────────────────
  * Stores one record per authenticated `(userId, examId)` pair keyed by
  * `Bookmark Key = "${userId}::${examId}"`. Only question IDs are persisted
@@ -92,8 +92,8 @@ export function createNotionStudyBookmarkRepository(
       const saved = existingPageId
         ? await client.updatePage(existingPageId, properties)
         : await client.createPage(databaseId, properties, {
-            expectedProperties: EXPECTED_BOOKMARK_PROPS,
-          })
+          expectedProperties: EXPECTED_BOOKMARK_PROPS,
+        })
 
       knownPageIds.set(valid.bookmarkKey, saved.id)
       return mapNotionPageToStudyBookmarkRecord(saved)

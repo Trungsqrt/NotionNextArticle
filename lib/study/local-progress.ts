@@ -1,13 +1,13 @@
 /**
- * lib/study/local-progress.ts — Versioned, user- and exam-scoped localStorage persistence
+ * lib/study/local-progress.ts - Versioned, user- and exam-scoped localStorage persistence
  * ──────────────────────────────────────────────────────────────────────────────────────
  * Public barrel re-exporting cohesive persistence modules under `lib/study/local-progress/`:
- *   - `storage.ts`           — shared storage primitives, bounds, and key builders
- *   - `legacy-bookmarks.ts`  — browser-local & legacy unscoped bookmark compatibility
- *   - `pending-bookmarks.ts` — user-scoped pending/failed bookmark sync operation recovery
- *   - `practice.ts`          — ongoing Practice attempts & latest completed summaries
- *   - `mock-exam.ts`         — latest & best server-graded Mock Exam summaries
- *   - `dashboard.ts`         — Study Dashboard local progress overview aggregation
+ *   - `storage.ts`           - shared storage primitives, bounds, and key builders
+ *   - `legacy-bookmarks.ts`  - browser-local & legacy unscoped bookmark compatibility
+ *   - `pending-bookmarks.ts` - user-scoped pending/failed bookmark sync operation recovery
+ *   - `practice.ts`          - ongoing Practice attempts & latest completed summaries
+ *   - `mock-exam.ts`         - latest & best server-graded Mock Exam summaries
+ *   - `dashboard.ts`         - Study Dashboard local progress overview aggregation
  *
  * Security & privacy invariants:
  *   - Never persists auth secrets, session tokens, exam tokens, answer keys, or explanations.

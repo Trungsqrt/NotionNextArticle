@@ -1,5 +1,5 @@
 /**
- * lib/study/importer/html-parser.ts — Safe, zero-eval HTML quizData parser
+ * lib/study/importer/html-parser.ts - Safe, zero-eval HTML quizData parser
  * ─────────────────────────────────────────────────────────────────────────
  * Extracts embedded JavaScript `quizData` (including real CSA HTML format with
  * `quiz_title`, numeric `id`, `assessment_type`, `prompt.{question,answers,
@@ -699,11 +699,11 @@ export function parseExamHtmlContent(html: string, fallbackTitle: string): Parse
     // Support both real CSA `prompt.question` and synthetic top-level `question` / `questionText`
     const rawQuestionHtml = String(
       promptObj?.question ??
-        rec.questionText ??
-        rec.question ??
-        (typeof rec.prompt === 'string' ? rec.prompt : '') ??
-        rec.text ??
-        ''
+      rec.questionText ??
+      rec.question ??
+      (typeof rec.prompt === 'string' ? rec.prompt : '') ??
+      rec.text ??
+      ''
     )
     const qExtracted = extractImagesAndCleanText(rawQuestionHtml, 'question')
 
@@ -781,10 +781,10 @@ export function parseExamHtmlContent(html: string, fallbackTitle: string): Parse
 
     const rawExplanationHtml = String(
       promptObj?.explanation ??
-        rec.explanation ??
-        rec.overallExplanation ??
-        rec.rationale ??
-        ''
+      rec.explanation ??
+      rec.overallExplanation ??
+      rec.rationale ??
+      ''
     )
     const expExtracted = extractImagesAndCleanText(rawExplanationHtml, 'explanation')
     images.push(...expExtracted.images)
@@ -795,11 +795,11 @@ export function parseExamHtmlContent(html: string, fallbackTitle: string): Parse
     const topic =
       String(
         rec.topic ??
-          rec.domain ??
-          rec.section ??
-          rec.category ??
-          promptObj?.topic ??
-          'General'
+        rec.domain ??
+        rec.section ??
+        rec.category ??
+        promptObj?.topic ??
+        'General'
       ).trim() || 'General'
 
     // Support both string and numeric question IDs (e.g. `id: 158456021`)

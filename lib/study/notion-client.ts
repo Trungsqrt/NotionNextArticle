@@ -1,5 +1,5 @@
 /**
- * lib/study/notion-client.ts — Isolated server-side Notion client for Study System
+ * lib/study/notion-client.ts - Isolated server-side Notion client for Study System
  * ─────────────────────────────────────────────────────────────────────────────────
  * Completely independent from public lib/notion.ts:
  * - Uses STUDY_NOTION_TOKEN exclusively (never NOTION_TOKEN).
@@ -342,11 +342,11 @@ export function createStudyNotionClient(
         ),
       ...(typeof sdkAny.dataSources?.retrieve === 'function'
         ? {
-            retrieveDataSource: (dsId: string) =>
-              executeWithRetry('dataSources.retrieve', () =>
-                sdkAny.dataSources!.retrieve!({ data_source_id: dsId })
-              ),
-          }
+          retrieveDataSource: (dsId: string) =>
+            executeWithRetry('dataSources.retrieve', () =>
+              sdkAny.dataSources!.retrieve!({ data_source_id: dsId })
+            ),
+        }
         : {}),
     },
     { ttlMs: 15 * 60 * 1000, maxEntries: 100 }
@@ -457,9 +457,9 @@ export function createStudyNotionClient(
       // Target the exact same verified data_source_id used for reads when SDK v5 dataSources is active
       const parent = useDataSources
         ? {
-            type: 'data_source_id' as const,
-            data_source_id: await resolveDataSourceId(cleanId, options?.expectedProperties, false),
-          }
+          type: 'data_source_id' as const,
+          data_source_id: await resolveDataSourceId(cleanId, options?.expectedProperties, false),
+        }
         : { database_id: cleanId }
 
       // Non-idempotent write: do NOT blindly retry on 5xx or timeout
@@ -579,13 +579,13 @@ export function createStudyNotionClient(
             file_upload: { id: item.fileUploadId },
             ...(item.caption
               ? {
-                  caption: [
-                    {
-                      type: 'text' as const,
-                      text: { content: item.caption.slice(0, 2000) },
-                    },
-                  ],
-                }
+                caption: [
+                  {
+                    type: 'text' as const,
+                    text: { content: item.caption.slice(0, 2000) },
+                  },
+                ],
+              }
               : {}),
           },
         }))

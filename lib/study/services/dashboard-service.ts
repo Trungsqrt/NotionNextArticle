@@ -1,5 +1,5 @@
 /**
- * lib/study/services/dashboard-service.ts — Real persisted Study Dashboard metrics
+ * lib/study/services/dashboard-service.ts - Real persisted Study Dashboard metrics
  * ─────────────────────────────────────────────────────────────────────────────────
  * Computes all dashboard metrics strictly from persisted Notion Study System
  * repositories (ExamCollection, StudyQuestion, FsrsCardState, ReviewEvent).

@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * ImageSlider.tsx — Wabi-Sabi image carousel component (v3)
+ * ImageSlider.tsx - Wabi-Sabi image carousel component (v3)
  * ──────────────────────────────────────────────────────────
  * Renders a series of images sourced from a Notion [slider] toggle block.
  */

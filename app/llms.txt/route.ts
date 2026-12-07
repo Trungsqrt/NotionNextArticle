@@ -31,7 +31,7 @@ export async function GET(): Promise<Response> {
     .join('\n')
 
   const content = `# ServiceNow Knowledge Hub
-> A serene learning space for mastering ServiceNow with calm clarity — curated architecture notes, CSDM/CMDB labs, performance deep-dives, and reference cards.
+> A serene learning space for mastering ServiceNow with calm clarity - curated architecture notes, CSDM/CMDB labs, performance deep-dives, and reference cards.
 
 - **Author / Curator:** ${AUTHOR}
 - **Website:** ${SITE_URL}

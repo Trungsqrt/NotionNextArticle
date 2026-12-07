@@ -1,5 +1,5 @@
 /**
- * lib/study/config.ts — Server-only environment configuration for Private Study System
+ * lib/study/config.ts - Server-only environment configuration for Private Study System
  * ──────────────────────────────────────────────────────────────────────────────────
  * Reads dedicated STUDY_NOTION_* environment variables. Intentionally NEVER falls
  * back to public NOTION_TOKEN or NOTION_ROOT_PAGE_ID so public and private Notion
@@ -47,11 +47,11 @@ export function isStudyNotionConfigured(
 ): boolean {
   return Boolean(
     env.STUDY_NOTION_TOKEN?.trim() &&
-      env.STUDY_NOTION_USERS_DB_ID?.trim() &&
-      env.STUDY_NOTION_EXAMS_DB_ID?.trim() &&
-      env.STUDY_NOTION_QUESTIONS_DB_ID?.trim() &&
-      env.STUDY_NOTION_CARD_STATES_DB_ID?.trim() &&
-      env.STUDY_NOTION_REVIEW_EVENTS_DB_ID?.trim()
+    env.STUDY_NOTION_USERS_DB_ID?.trim() &&
+    env.STUDY_NOTION_EXAMS_DB_ID?.trim() &&
+    env.STUDY_NOTION_QUESTIONS_DB_ID?.trim() &&
+    env.STUDY_NOTION_CARD_STATES_DB_ID?.trim() &&
+    env.STUDY_NOTION_REVIEW_EVENTS_DB_ID?.trim()
   )
 }
 

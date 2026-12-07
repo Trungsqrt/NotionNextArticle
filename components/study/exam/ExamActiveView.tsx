@@ -1,11 +1,19 @@
 'use client'
 
+import { useRef } from 'react'
 import type { StudyQuestionPrompt } from '../../../lib/study/types'
 import type { StartedExamSession } from '../../../lib/study/services/exam-service'
 import type { ExamSubmitErrorCode } from '../../../lib/study/exam-session'
 import { getOptionDisplayLabel } from '../../../lib/study/exam-shuffle'
 import StudyRichText from '../StudyRichText'
 import { ZenPendingDot } from '../StudySkeletons'
+import { useQuestionScrollReset } from '../useQuestionScrollReset'
+import {
+  MOBILE_NAV_BTN_SECONDARY,
+  NavNextIcon,
+  NavPrevIcon,
+  StudyMobileNavBar,
+} from '../StudyMobileNavBar'
 
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, seconds)
@@ -78,9 +86,12 @@ export function ExamActiveView({
   const terminalSubmitError = Boolean(error && !canRetrySubmit)
   const showSignInAgain =
     submitErrorCode === 'AUTH_REQUIRED' || submitErrorCode === 'EXAM_USER_MISMATCH'
+  const cardRef = useRef<HTMLElement>(null)
+
+  useQuestionScrollReset(cardRef, currentQuestion.questionId)
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-study-feedback">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 pb-24 sm:py-8 space-y-6 animate-study-feedback">
       {/* ── Exam Top Bar ── */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-rice-paper-400/70 dark:border-tea-slate-50/50">
         <div>
@@ -90,7 +101,7 @@ export function ExamActiveView({
           <p className="text-xs text-ink-400 dark:text-sage-500 mt-1 mb-0">
             Answered {answeredTotal} / {session.questions.length} ·{' '}
             {deadlineReached
-              ? 'Time is up — answers are locked awaiting submission.'
+              ? 'Time is up - answers are locked awaiting submission.'
               : 'Answers are graded server-side upon submission.'}
           </p>
         </div>
@@ -197,14 +208,15 @@ export function ExamActiveView({
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_220px] gap-6 items-start">
         {/* Active Question */}
         <article
+          ref={cardRef}
           aria-busy={submitting || undefined}
           className={[
-            'rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-6',
+            'rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5',
             'transition-opacity duration-150 motion-reduce:transition-none',
             submitting ? 'opacity-70' : 'opacity-100',
           ].join(' ')}
         >
-          <div className="flex items-center justify-between text-xs text-ink-400 dark:text-sage-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-400 dark:text-sage-500">
             <span>
               Question {currentIdx + 1} of {session.questions.length} · {currentQuestion.topic} ·{' '}
               {currentQuestion.questionType === 'multi_select' ? 'Multi-select' : 'Single-choice'}
@@ -216,6 +228,37 @@ export function ExamActiveView({
               className="px-2.5 py-1 rounded-zen border border-rice-paper-400/70 dark:border-tea-slate-50/60 text-xs disabled:opacity-50"
             >
               {flagged[currentQuestion.questionId] ? '⚑ Flagged' : '⚐ Flag for Review'}
+            </button>
+          </div>
+
+          {/* ── Top Sticky Question Navigation (desktop; mobile uses fixed centered bottom bar) ── */}
+          <div
+            role="group"
+            aria-label="Question navigation"
+            className="hidden sm:flex sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
+          >
+            <button
+              type="button"
+              disabled={!canGoPrevious}
+              aria-keyshortcuts="ArrowLeft"
+              onClick={onPrevious}
+              className="px-3.5 py-1.5 rounded-zen text-xs font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-ink-600 dark:text-sage-300 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
+            >
+              ← Previous
+            </button>
+            <button
+              type="button"
+              disabled={!canGoNext}
+              aria-keyshortcuts="ArrowRight Enter"
+              onClick={onNext}
+              className="px-3.5 py-1.5 rounded-zen text-xs font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-ink-600 dark:text-sage-300 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
+            >
+              Next →
+              {canGoNext && (
+                <span className="hidden sm:inline font-mono text-[0.68rem] opacity-65 ml-1.5">
+                  (Enter)
+                </span>
+              )}
             </button>
           </div>
 
@@ -232,8 +275,10 @@ export function ExamActiveView({
               const selected = (answers[currentQuestion.questionId] || []).includes(opt.id)
               return (
                 <button
-                  key={opt.id}
+                  key={`${currentQuestion.questionId}:${opt.id}`}
                   type="button"
+                  data-study-option="true"
+                  aria-pressed={selected}
                   disabled={answersLocked}
                   onClick={() =>
                     onToggleOption(
@@ -266,30 +311,6 @@ export function ExamActiveView({
                 </button>
               )
             })}
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
-            <button
-              type="button"
-              disabled={!canGoPrevious}
-              aria-keyshortcuts="ArrowLeft"
-              onClick={onPrevious}
-              className="px-3.5 py-2 rounded-zen text-xs font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
-            >
-              ← Previous
-            </button>
-            <button
-              type="button"
-              disabled={!canGoNext}
-              aria-keyshortcuts="ArrowRight Enter"
-              onClick={onNext}
-              className="px-3.5 py-2 rounded-zen text-xs font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
-            >
-              Next →
-              <span className="hidden sm:inline font-mono text-[0.68rem] opacity-65 ml-1.5">
-                (Enter)
-              </span>
-            </button>
           </div>
         </article>
 
@@ -328,6 +349,30 @@ export function ExamActiveView({
           </div>
         </aside>
       </div>
+
+      {/* ── Mobile Fixed Centered Icon Navigation ── */}
+      <StudyMobileNavBar ariaLabel="Mobile question navigation">
+        <button
+          type="button"
+          disabled={!canGoPrevious}
+          aria-label="Previous question"
+          title="Previous"
+          onClick={onPrevious}
+          className={MOBILE_NAV_BTN_SECONDARY}
+        >
+          <NavPrevIcon />
+        </button>
+        <button
+          type="button"
+          disabled={!canGoNext}
+          aria-label="Next question"
+          title="Next"
+          onClick={onNext}
+          className={MOBILE_NAV_BTN_SECONDARY}
+        >
+          <NavNextIcon />
+        </button>
+      </StudyMobileNavBar>
     </div>
   )
 }

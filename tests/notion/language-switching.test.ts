@@ -423,7 +423,7 @@ describe('Knowledge Hub EN/VI language switching & public data_source authorizat
     globalThis.__notionI18nWarnings?.clear()
   })
 
-  describe('Defect 1 — Public authorization for data_source_id-only parents', () => {
+  describe('Defect 1 - Public authorization for data_source_id-only parents', () => {
     it('authorizes published pages whose parent has data_source_id without database_id under the root DB and nested public DBs', async () => {
       const rootDsOnlyRow = makeDbPage({
         id: IDS.PAGE_DS_ONLY_ROOT_ROW,
@@ -532,7 +532,7 @@ describe('Knowledge Hub EN/VI language switching & public data_source authorizat
     })
   })
 
-  describe('Defect 2 — Reliable routing for nested & mapped Vietnamese translation pages', () => {
+  describe('Defect 2 - Reliable routing for nested & mapped Vietnamese translation pages', () => {
     it('routes mapped Vietnamese child pages via compact UUID so getPageBySlug resolves both directions without workspace search', async () => {
       const enChild = makeChildPage({
         id: IDS.PAGE_EN_CHILD,
@@ -625,7 +625,7 @@ describe('Knowledge Hub EN/VI language switching & public data_source authorizat
     })
   })
 
-  describe('Defect 3 — Authorization checks before exposing translation links & localized internal links', () => {
+  describe('Defect 3 - Authorization checks before exposing translation links & localized internal links', () => {
     it('hides Ready translation mappings targeting Draft or private pages from getArticleTranslations and localizeInternalLinks', async () => {
       const viDraft = makeDbPage({
         id: IDS.PAGE_VI_DRAFT,
@@ -735,7 +735,7 @@ describe('Knowledge Hub EN/VI language switching & public data_source authorizat
     })
   })
 
-  describe('Defect 4 — Disambiguated catalog slug reuse for top-level published articles', () => {
+  describe('Defect 4 - Disambiguated catalog slug reuse for top-level published articles', () => {
     it('reuses the disambiguated -vi catalog slug when top-level published articles share a raw slug and are paired via Translation Mapping DB', async () => {
       const rootEn = world.pages.get(normalizeNotionId(IDS.PAGE_EN_ROOT))!
       const rootViSameRawSlug = makeDbPage({

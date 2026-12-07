@@ -1,5 +1,5 @@
 /**
- * lib/notion/articles.ts — Article slug resolution & full page assembly
+ * lib/notion/articles.ts - Article slug resolution & full page assembly
  * ─────────────────────────────────────────────────────────────────────
  * Resolves a public article or nested lesson by slug or Notion UUID, enforces
  * public-content authorization via `access.ts`, determines the active locale

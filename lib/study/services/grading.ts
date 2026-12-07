@@ -1,5 +1,5 @@
 /**
- * lib/study/services/grading.ts — Pure server-side answer grading
+ * lib/study/services/grading.ts - Pure server-side answer grading
  * ────────────────────────────────────────────────────────────────
  * Grades single_choice and multi_select answers using exact set matching.
  * Never exposes answer keys prior to submission.

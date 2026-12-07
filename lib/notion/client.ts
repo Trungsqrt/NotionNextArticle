@@ -1,5 +1,5 @@
 /**
- * lib/notion/client.ts — Public Knowledge Hub Notion SDK client & query primitives
+ * lib/notion/client.ts - Public Knowledge Hub Notion SDK client & query primitives
  * ────────────────────────────────────────────────────────────────────────────────
  * Owns the shared `@notionhq/client` instance, verified database -> data_source
  * resolution with single-flight deduplication and stale-mapping recovery, cached

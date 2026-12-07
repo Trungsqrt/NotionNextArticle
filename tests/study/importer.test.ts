@@ -191,7 +191,7 @@ const TEST_CONFIG: StudyNotionConfig = {
   maxPaginationPages: 10,
 }
 
-describe('Study Importer — Safe HTML Parser & Path Security', () => {
+describe('Study Importer - Safe HTML Parser & Path Security', () => {
   it('safely parses embedded quizData without executing arbitrary JavaScript', () => {
     const maliciousHtml = `<script>const quizData = [{ question: process.exit(1) }];</script>`
     assert.throws(() => extractQuizDataLiteralFromHtml(maliciousHtml))
@@ -240,7 +240,7 @@ describe('Study Importer — Safe HTML Parser & Path Security', () => {
   })
 })
 
-describe('Study Importer — 6-Exam Dry-Run, Resumable Upload & Private Image API', () => {
+describe('Study Importer - 6-Exam Dry-Run, Resumable Upload & Private Image API', () => {
   it('discovers all 6 HTML files and produces a complete dry-run report including missing/invalid/duplicate images', () => {
     const tmpDir = createTempDir('study-dryrun-')
     try {
@@ -388,7 +388,7 @@ describe('Study Importer — 6-Exam Dry-Run, Resumable Upload & Private Image AP
   })
 })
 
-describe('Study Importer — Real CSA HTML Format, Unique IDs, Per-Question Images & Repair', () => {
+describe('Study Importer - Real CSA HTML Format, Unique IDs, Per-Question Images & Repair', () => {
   it('parses a 60-question real-format CSA fixture, preserves rich explanation formatting without XSS, and keeps question IDs globally unique across exams', () => {
     const tmpDir = createTempDir('study-real-csa-')
     try {

@@ -1,5 +1,5 @@
 /**
- * lib/study/practice-completion.ts — Pure Practice Mode progress & completion calculations
+ * lib/study/practice-completion.ts - Pure Practice Mode progress & completion calculations
  * ────────────────────────────────────────────────────────────────────────────────────────
  * Derives answered progress, checked/correct/incorrect/skipped counts, accuracy,
  * first-unanswered navigation index, and completion eligibility strictly from

@@ -1,5 +1,5 @@
 /**
- * lib/notion/translations.ts — Bilingual translation mappings & localized links
+ * lib/notion/translations.ts - Bilingual translation mappings & localized links
  * ─────────────────────────────────────────────────────────────────────────────
  * Resolves English/Vietnamese article counterparts via both `Translation Group ID`
  * (root and nested databases) and the dynamic Notion Translation Mapping database,
@@ -128,7 +128,7 @@ const getTranslationIndex = withRequestCache(async function getTranslationIndex(
         warnOnce(
           `dup-${key}-${locale}-${list.map((p) => p.id).sort().join(',')}`,
           `[i18n] Duplicate translation: Translation Group ID "${list[0].translationGroupId}" has ${list.length} published "${locale}" articles: ${details}. ` +
-            `The language switcher and hreflang links for this group/locale are disabled until only one remains.`
+          `The language switcher and hreflang links for this group/locale are disabled until only one remains.`
         )
       }
     }
@@ -294,9 +294,9 @@ export async function getArticleTranslations(
       try {
         const queryOpts: QueryDatabaseOptions = parentLike?.data_source_id
           ? {
-              __isDataSourceId: true,
-              ...(parentLike.database_id ? { __databaseId: parentLike.database_id } : {}),
-            }
+            __isDataSourceId: true,
+            ...(parentLike.database_id ? { __databaseId: parentLike.database_id } : {}),
+          }
           : {}
         const dbRes = await queryDatabaseAll(queryTargetId, queryOpts)
         const rows = (dbRes?.results || [])

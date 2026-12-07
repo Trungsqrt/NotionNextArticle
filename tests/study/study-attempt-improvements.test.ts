@@ -312,7 +312,7 @@ function makeFakeGradedResult(overrides?: Partial<GradedExamResult>): GradedExam
   }
 }
 
-describe('Practice Mode — Optional Check Answer, Progress States & Batch Finish', () => {
+describe('Practice Mode - Optional Check Answer, Progress States & Batch Finish', () => {
   it('distinguishes unanswered, answered-unchecked, checked-correct, checked-incorrect, and skipped states accurately', async () => {
     const questions = buildPracticeQuestions()
     const { repos, getCounts } = createPracticeTestRepos(questions)
@@ -457,7 +457,7 @@ describe('Practice Mode — Optional Check Answer, Progress States & Batch Finis
   })
 })
 
-describe('Simplified Attempt Lifecycle — Dashboard, Completed Summaries & Storage Invariants', () => {
+describe('Simplified Attempt Lifecycle - Dashboard, Completed Summaries & Storage Invariants', () => {
   it('excludes unfinished attempts on Dashboard, never offers Resume, preserves completed summaries/bookmarks/pending ops, and never stores exam tokens', () => {
     const storage = createMemoryStorage()
 
@@ -540,7 +540,7 @@ describe('Simplified Attempt Lifecycle — Dashboard, Completed Summaries & Stor
   })
 })
 
-describe('Mock Exam — HTTP 401 Recovery, Cross-Account Protection, Restart & Storage Failure', () => {
+describe('Mock Exam - HTTP 401 Recovery, Cross-Account Protection, Restart & Storage Failure', () => {
   it('preserves active exam session, answers, flags, index, and deadline on HTTP 401 and succeeds on manual retry after same-account reauthentication', async () => {
     const startMs = Date.parse('2026-07-01T10:00:00.000Z')
     let clockMs = startMs
@@ -708,7 +708,7 @@ describe('Mock Exam — HTTP 401 Recovery, Cross-Account Protection, Restart & S
   })
 })
 
-describe('Route Handlers — Practice Batch Finish, Check Answer & Mock Exam Auth Recovery Contracts', () => {
+describe('Route Handlers - Practice Batch Finish, Check Answer & Mock Exam Auth Recovery Contracts', () => {
   const savedEnv = {
     STUDY_SESSION_SECRET: process.env.STUDY_SESSION_SECRET,
     STUDY_NOTION_TOKEN: process.env.STUDY_NOTION_TOKEN,

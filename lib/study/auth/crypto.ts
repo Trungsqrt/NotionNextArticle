@@ -1,5 +1,5 @@
 /**
- * lib/study/auth/crypto.ts — Cryptographic primitives for Study System auth
+ * lib/study/auth/crypto.ts - Cryptographic primitives for Study System auth
  * ─────────────────────────────────────────────────────────────────────────
  * Uses Node.js built-in `crypto` only (zero external crypto dependencies):
  * - Salted `scrypt` (N=16384, r=8, p=1, 32-byte key) for access key hashing.

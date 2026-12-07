@@ -1,4 +1,4 @@
-# Private "Study System" — Notion Workspace Setup & Data Model Guide
+# Private "Study System" - Notion Workspace Setup & Data Model Guide
 
 This guide documents the private Notion databases that back the **Private Study Room** repository layer (`lib/study/`).
 

@@ -22,10 +22,10 @@ export default function NotFound() {
       </div>
 
       <p className="font-serif text-xl text-ink-500 dark:text-sage-300 mb-2 italic">
-        無 — &ldquo;Mu&rdquo;
+        無 - &ldquo;Mu&rdquo;
       </p>
       <p className="text-[0.88rem] text-ink-400 dark:text-sage-500 mb-8 max-w-sm leading-relaxed">
-        This page does not exist — like the gap between thoughts.
+        This page does not exist - like the gap between thoughts.
         Perhaps it was moved, renamed, or yet to be written.
       </p>
 

@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/mappers.ts — Pure Notion property mappers & chunking
+ * lib/study/repositories/mappers.ts - Pure Notion property mappers & chunking
  * ───────────────────────────────────────────────────────────────────────────
  * Maps between validated Study System domain models and Notion database page
  * properties while respecting Notion's 2,000-character per-rich_text-element

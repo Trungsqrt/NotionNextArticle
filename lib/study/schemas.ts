@@ -1,5 +1,5 @@
 /**
- * lib/study/schemas.ts — Zod validation schemas & safe DTO mappers
+ * lib/study/schemas.ts - Zod validation schemas & safe DTO mappers
  * ────────────────────────────────────────────────────────────────
  * Enforces strict invariants for all 5 Study System datasets, including:
  * - Modern salted password-hash format validation (rejects unsalted SHA-256 / plaintext)

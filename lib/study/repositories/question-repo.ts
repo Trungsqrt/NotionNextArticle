@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/question-repo.ts — Notion-backed QuestionBankRepository
+ * lib/study/repositories/question-repo.ts - Notion-backed QuestionBankRepository
  */
 
 import type { StudyQuestion, QuestionStatus } from '../types'
@@ -133,11 +133,11 @@ export function createNotionQuestionBankRepository(
           slice.length === 1
             ? { property: QUESTION_PROPS.questionId, title: { equals: slice[0] } }
             : {
-                or: slice.map((id) => ({
-                  property: QUESTION_PROPS.questionId,
-                  title: { equals: id },
-                })),
-              }
+              or: slice.map((id) => ({
+                property: QUESTION_PROPS.questionId,
+                title: { equals: id },
+              })),
+            }
 
         const pages = await client.queryDatabaseAll(databaseId, {
           filter,
@@ -176,8 +176,8 @@ export function createNotionQuestionBankRepository(
       const saved = existing
         ? await client.updatePage(existing.id, properties)
         : await client.createPage(databaseId, properties, {
-            expectedProperties: EXPECTED_QUESTION_PROPS,
-          })
+          expectedProperties: EXPECTED_QUESTION_PROPS,
+        })
 
       const mapped = mapNotionPageToStudyQuestion(saved)
       if (useCache) {

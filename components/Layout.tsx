@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * Layout.tsx — Master page layout wrapper
+ * Layout.tsx - Master page layout wrapper
  * ────────────────────────────────────────
  * Composes Header + optional Sidebar + main content area.
  */
@@ -64,7 +64,7 @@ export default function Layout({
       const text = selection.toString().trim()
       if (!text) return
 
-      const fullText = selection.toString() + '\n\n— Jun Mai - Trungsqrt · ServiceNow Knowledge Hub'
+      const fullText = selection.toString() + '\n\n- Jun Mai - Trungsqrt · ServiceNow Knowledge Hub'
 
       if (e.clipboardData) {
         e.preventDefault()

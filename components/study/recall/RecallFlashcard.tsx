@@ -19,35 +19,35 @@ const RATING_BUTTONS: Array<{
   shortcut: string
   className: string
 }> = [
-  {
-    rating: 'again',
-    label: 'Again',
-    shortcut: '1',
-    className:
-      'border-earth-rust/50 text-earth-rust dark:text-rose-300 hover:bg-rose-50/70 dark:hover:bg-rose-950/30',
-  },
-  {
-    rating: 'hard',
-    label: 'Hard',
-    shortcut: '2',
-    className:
-      'border-earth-beige text-ink-600 dark:text-sage-300 hover:bg-rice-paper-200/80 dark:hover:bg-tea-slate-100/60',
-  },
-  {
-    rating: 'good',
-    label: 'Good',
-    shortcut: '3',
-    className:
-      'border-matcha-400/80 text-matcha-700 dark:text-matcha-300 bg-matcha-50/70 dark:bg-matcha-900/30 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/50',
-  },
-  {
-    rating: 'easy',
-    label: 'Easy',
-    shortcut: '4',
-    className:
-      'border-matcha-500/70 text-matcha-700 dark:text-matcha-200 hover:bg-matcha-100/60 dark:hover:bg-matcha-900/40',
-  },
-]
+    {
+      rating: 'again',
+      label: 'Again',
+      shortcut: '1',
+      className:
+        'border-earth-rust/50 text-earth-rust dark:text-rose-300 hover:bg-rose-50/70 dark:hover:bg-rose-950/30',
+    },
+    {
+      rating: 'hard',
+      label: 'Hard',
+      shortcut: '2',
+      className:
+        'border-earth-beige text-ink-600 dark:text-sage-300 hover:bg-rice-paper-200/80 dark:hover:bg-tea-slate-100/60',
+    },
+    {
+      rating: 'good',
+      label: 'Good',
+      shortcut: '3',
+      className:
+        'border-matcha-400/80 text-matcha-700 dark:text-matcha-300 bg-matcha-50/70 dark:bg-matcha-900/30 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/50',
+    },
+    {
+      rating: 'easy',
+      label: 'Easy',
+      shortcut: '4',
+      className:
+        'border-matcha-500/70 text-matcha-700 dark:text-matcha-200 hover:bg-matcha-100/60 dark:hover:bg-matcha-900/40',
+    },
+  ]
 
 export interface RecallFlashcardProps {
   item: RecallQueueItem
@@ -322,7 +322,7 @@ export function RecallFlashcard({
                           <span>Saving…</span>
                         </>
                       ) : (
-                        <span>{preview?.intervalLabel || '—'}</span>
+                        <span>{preview?.intervalLabel || '-'}</span>
                       )}
                     </div>
                   </button>

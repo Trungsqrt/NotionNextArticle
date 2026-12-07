@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/card-state-repo.ts — Notion-backed FsrsCardStateRepository
+ * lib/study/repositories/card-state-repo.ts - Notion-backed FsrsCardStateRepository
  * ─────────────────────────────────────────────────────────────────────────────────
  * Implements optimistic concurrency checking via `revision` / `expectedRevision`.
  * Because Notion does not support SQL transactions or atomic compare-and-swap,

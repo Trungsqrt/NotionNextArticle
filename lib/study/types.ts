@@ -1,5 +1,5 @@
 /**
- * lib/study/types.ts — Canonical TypeScript domain contracts for Private Study Room
+ * lib/study/types.ts - Canonical TypeScript domain contracts for Private Study Room
  * ─────────────────────────────────────────────────────────────────────────────────
  * Pure domain types shared across repositories, validation, and future study
  * services. Contains zero Notion SDK or Next.js runtime imports so the storage
@@ -15,7 +15,7 @@ export interface StudyUser {
   userId: string
   /** Unique normalized lowercase username */
   username: string
-  /** Salted modern KDF hash (e.g. scrypt$... or argon2id$...) — server-only */
+  /** Salted modern KDF hash (e.g. scrypt$... or argon2id$...) - server-only */
   accessKeyHash: string
   /** Explicit hash algorithm version for future migrations */
   hashVersion: AccessKeyHashVersion

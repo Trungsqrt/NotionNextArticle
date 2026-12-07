@@ -1,5 +1,5 @@
 /**
- * lib/notion/types.ts — Internal structural Notion SDK & cache types
+ * lib/notion/types.ts - Internal structural Notion SDK & cache types
  * ──────────────────────────────────────────────────────────────────
  * Server-side structural types for raw Notion API responses, cache entries,
  * and globalThis singletons used across `lib/notion/*`.

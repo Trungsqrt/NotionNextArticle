@@ -1,5 +1,5 @@
 /**
- * lib/study/recall-removal.ts — Pure state helpers for Active Recall card removal
+ * lib/study/recall-removal.ts - Pure state helpers for Active Recall card removal
  * ────────────────────────────────────────────────────────────────────────────────
  * Keeps optimistic queue advancement, stale-queue removal protection, count
  * adjustments, batch-limit sizing, and multi-exam bookmark sync aggregation pure,

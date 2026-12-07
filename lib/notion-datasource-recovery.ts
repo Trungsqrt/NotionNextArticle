@@ -1,5 +1,5 @@
 /**
- * lib/notion-datasource-recovery.ts — Pure Notion data_source_id recovery helpers
+ * lib/notion-datasource-recovery.ts - Pure Notion data_source_id recovery helpers
  * ───────────────────────────────────────────────────────────────────────────────
  * Shared by public `lib/notion.ts` (and directly testable in Node without RSC).
  */

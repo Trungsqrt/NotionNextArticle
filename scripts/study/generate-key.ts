@@ -1,5 +1,5 @@
 /**
- * scripts/study/generate-key.ts — Local CLI for generating Study Room access keys
+ * scripts/study/generate-key.ts - Local CLI for generating Study Room access keys
  * ───────────────────────────────────────────────────────────────────────────────
  * Usage:
  *   pnpm run study:gen-key
@@ -34,7 +34,7 @@ function main() {
   const accessKey = generateAccessKey(24)
   const { accessKeyHash, hashVersion } = hashAccessKey(accessKey)
 
-  console.log('\nPrivate Study Room — Access Key Generator')
+  console.log('\nPrivate Study Room - Access Key Generator')
   console.log('─────────────────────────────────────────────────────────────')
   if (normalizedUser) {
     console.log(`Username           : ${normalizedUser}`)

@@ -82,7 +82,7 @@ export default function LanguageSwitcher({
                     aria-hidden="true"
                   />
                   {meta.short}
-                  <span className="sr-only">{` — ${meta.label}, current language`}</span>
+                  <span className="sr-only">{` - ${meta.label}, current language`}</span>
                 </span>
               </li>
             )
@@ -99,7 +99,7 @@ export default function LanguageSwitcher({
                   className={`${segmentBase} ${segmentAvailable}`}
                 >
                   {meta.short}
-                  <span className="sr-only">{` — Read this article in ${meta.label}`}</span>
+                  <span className="sr-only">{` - Read this article in ${meta.label}`}</span>
                 </Link>
               </li>
             )
@@ -116,7 +116,7 @@ export default function LanguageSwitcher({
                 <span className="line-through decoration-1 decoration-ink-300/70 dark:decoration-sage-600/70">
                   {meta.short}
                 </span>
-                <span className="sr-only">{` — ${meta.label} version not available`}</span>
+                <span className="sr-only">{` - ${meta.label} version not available`}</span>
               </span>
             </li>
           )

@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/exam-repo.ts — Notion-backed ExamCollectionRepository
+ * lib/study/repositories/exam-repo.ts - Notion-backed ExamCollectionRepository
  */
 
 import type { ExamCollection, ExamCollectionStatus } from '../types'
@@ -81,9 +81,9 @@ export function createNotionExamCollectionRepository(
 
       const filter = options?.status
         ? {
-            property: EXAM_PROPS.status,
-            select: { equals: options.status },
-          }
+          property: EXAM_PROPS.status,
+          select: { equals: options.status },
+        }
         : undefined
 
       const pages = await client.queryDatabaseAll(databaseId, {
@@ -107,8 +107,8 @@ export function createNotionExamCollectionRepository(
       const saved = existing
         ? await client.updatePage(existing.id, properties)
         : await client.createPage(databaseId, properties, {
-            expectedProperties: EXPECTED_EXAM_PROPS,
-          })
+          expectedProperties: EXPECTED_EXAM_PROPS,
+        })
 
       const mapped = mapNotionPageToExamCollection(saved)
       if (useCache) {

@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/user-repo.ts — Notion-backed StudyUserRepository
+ * lib/study/repositories/user-repo.ts - Notion-backed StudyUserRepository
  */
 
 import type { StudyUser } from '../types'
@@ -73,8 +73,8 @@ export function createNotionStudyUserRepository(
       const saved = existing
         ? await client.updatePage(existing.id, properties)
         : await client.createPage(databaseId, properties, {
-            expectedProperties: EXPECTED_USER_PROPS,
-          })
+          expectedProperties: EXPECTED_USER_PROPS,
+        })
 
       return mapNotionPageToStudyUser(saved)
     },

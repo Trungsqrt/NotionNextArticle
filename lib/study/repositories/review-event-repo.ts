@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/review-event-repo.ts — Append-only Notion ReviewEventRepository
+ * lib/study/repositories/review-event-repo.ts - Append-only Notion ReviewEventRepository
  * ──────────────────────────────────────────────────────────────────────────────────────
  * Review events are immutable, append-only records keyed by `eventId`.
  * Calling `appendIfNotExists` with a duplicate `eventId` returns the existing

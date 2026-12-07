@@ -193,7 +193,7 @@ function createInMemoryRepos(): StudyRepositories {
 
 const TEST_SECRET = 'phase5-test-secret-at-least-32-characters-long-0123456789'
 
-describe('Phase 5 — FSRS-6 Engine (ts-fsrs)', () => {
+describe('Phase 5 - FSRS-6 Engine (ts-fsrs)', () => {
   it('initializes new cards and transitions through New -> Learning -> Review -> Relearning', async () => {
     const t0 = '2026-03-01T10:00:00.000Z'
     const initial = await createInitialCardSnapshot('q-synth-001', t0)
@@ -229,7 +229,7 @@ describe('Phase 5 — FSRS-6 Engine (ts-fsrs)', () => {
   })
 })
 
-describe('Phase 5 — Active Recall, Cross-Device Concurrency & Multi-User Isolation', () => {
+describe('Phase 5 - Active Recall, Cross-Device Concurrency & Multi-User Isolation', () => {
   it('serves prompt-only recall queue, saves FSRS review idempotently, updates dashboard, and isolates users', async () => {
     const repos = createInMemoryRepos()
     const nowIso = '2026-03-01T10:00:00.000Z'
@@ -535,7 +535,7 @@ describe('Phase 5 — Active Recall, Cross-Device Concurrency & Multi-User Isola
     assert.equal(rejected.length, 1)
     assert.ok(
       rejected[0].status === 'rejected' &&
-        rejected[0].reason instanceof ConcurrencyConflictError
+      rejected[0].reason instanceof ConcurrencyConflictError
     )
   })
 
@@ -619,7 +619,7 @@ describe('Phase 5 — Active Recall, Cross-Device Concurrency & Multi-User Isola
   })
 })
 
-describe('Phase 5 — Practice Mode & Timed CSA Mock Exam Simulation', () => {
+describe('Phase 5 - Practice Mode & Timed CSA Mock Exam Simulation', () => {
   it('grades single-choice & multi-select in Practice Mode without mutating FSRS state', async () => {
     const repos = createInMemoryRepos()
     const payload = await getPracticeExamPayload(SYNTHETIC_EXAM.examId, repos)

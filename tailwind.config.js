@@ -17,7 +17,7 @@ module.exports = {
   safelist: [
     // Grid layout (child_database card grid)
     'grid', 'grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'sm:grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-3', 'lg:grid-cols-4', 'gap-6', 'my-8', 'not-prose',
-    // Card shell — rounded-card is a custom class, the rest are standard
+    // Card shell - rounded-card is a custom class, the rest are standard
     'rounded-card', 'shadow-zen-sm', 'shadow-zen',
     'overflow-hidden', 'flex', 'flex-col', 'flex-1',
     'relative', 'block',
@@ -92,39 +92,39 @@ module.exports = {
     'notion-zoomable', 'cursor-zoom-in',
     // Code block IDE renderer classes
     'whitespace-pre-wrap', 'break-words', 'border-neutral-200/60', 'dark:border-neutral-800/60', 'hljs',
-    // ImageSlider v2 — active dot (emerald pill)
+    // ImageSlider v2 - active dot (emerald pill)
     'bg-emerald-600', 'dark:bg-emerald-500', 'w-4', 'h-1.5',
-    // ImageSlider v2 — inactive dots
+    // ImageSlider v2 - inactive dots
     'bg-stone-300', 'dark:bg-stone-600', 'hover:bg-stone-400', 'dark:hover:bg-stone-500', 'w-1.5', 'h-1.5',
-    // ImageSlider v2 — chevron buttons
+    // ImageSlider v2 - chevron buttons
     'hover:bg-matcha-50/80', 'dark:hover:bg-matcha-900/50',
     'hover:border-matcha-300/60', 'hover:text-matcha-700', 'dark:hover:text-matcha-300',
     'duration-250',
-    // ImageSlider v2 — pointer-events on inactive slides
+    // ImageSlider v2 - pointer-events on inactive slides
     'pointer-events-auto',
-    // ImageSlider v2 — image stage
+    // ImageSlider v2 - image stage
     'aspect-[16/10]', 'shadow-zen-sm', 'max-w-xl',
-    // ImageSlider v2 — caption
+    // ImageSlider v2 - caption
     'min-h-[1.4em]',
-    // ImageSlider v2 — lightbox
+    // ImageSlider v2 - lightbox
     'cursor-zoom-in', 'cursor-zoom-out', 'backdrop-blur-sm',
   ],
 
   theme: {
     extend: {
       fontFamily: {
-        sans:  ['var(--font-sans)', 'Inter', 'system-ui', 'sans-serif'],
+        sans: ['var(--font-sans)', 'Inter', 'system-ui', 'sans-serif'],
         serif: ['var(--font-serif)', 'Georgia', 'serif'],
-        mono:  ['var(--font-mono)', 'monospace'],
+        mono: ['var(--font-mono)', 'monospace'],
       },
 
       // ─────────────────────────────────────────
       //  Wabi-Sabi & Matcha Color Palette
       // ─────────────────────────────────────────
       colors: {
-        // Rice Paper — warm off-white backgrounds (light mode)
+        // Rice Paper - warm off-white backgrounds (light mode)
         'rice-paper': {
-          50:  '#FEFDFB',
+          50: '#FEFDFB',
           100: '#FAF8F5',   // ← primary light bg
           200: '#F7F5F0',
           300: '#F2EEE6',
@@ -133,9 +133,9 @@ module.exports = {
           600: '#C8C1B4',
         },
 
-        // Matcha & Moss — the key accent green
+        // Matcha & Moss - the key accent green
         matcha: {
-          50:  '#F4F6F1',
+          50: '#F4F6F1',
           100: '#E6EBE0',
           200: '#CDDAC4',
           300: '#9DAA82',   // ← luminous moss highlight
@@ -147,9 +147,9 @@ module.exports = {
           900: '#23281E',
         },
 
-        // Ink — deep charcoal for text (light mode)
+        // Ink - deep charcoal for text (light mode)
         ink: {
-          50:  '#F5F4F3',
+          50: '#F5F4F3',
           100: '#E8E6E3',
           200: '#CCC9C4',
           300: '#A8A49D',
@@ -161,9 +161,9 @@ module.exports = {
           900: '#121110',
         },
 
-        // Tea Slate & Sumi Ink — dark mode backgrounds & surfaces ("Moss & Ink")
+        // Tea Slate & Sumi Ink - dark mode backgrounds & surfaces ("Moss & Ink")
         'tea-slate': {
-          50:  '#2B2C27',   // ← raised surface (menus, dropdowns, table headers)
+          50: '#2B2C27',   // ← raised surface (menus, dropdowns, table headers)
           100: '#262722',   // ← intermediate surface
           200: '#242520',   // ← primary surface (cards, sidebar, toggles)
           300: '#1C1D1A',   // ← primary dark page canvas background
@@ -171,7 +171,7 @@ module.exports = {
           500: '#11120F',   // ← deepest sumi ink tone
         },
 
-        // Sage & Parchment — dark mode typography ("Moss & Ink")
+        // Sage & Parchment - dark mode typography ("Moss & Ink")
         sage: {
           100: '#E5E1D7',   // ← headings & high-emphasis text (warm ivory)
           200: '#D0CCC1',   // ← dark mode body text (soft parchment)
@@ -184,7 +184,7 @@ module.exports = {
         // Earth & Wabi-Sabi Accents
         earth: {
           beige: '#C5BBA5', // ← warm beige
-          rust:  '#9A7258', // ← muted rust
+          rust: '#9A7258', // ← muted rust
         },
       },
 
@@ -192,20 +192,20 @@ module.exports = {
       //  Typography
       // ─────────────────────────────────────────
       fontSize: {
-        'xs':   ['0.75rem',  { lineHeight: '1.6' }],
-        'sm':   ['0.875rem', { lineHeight: '1.7' }],
-        'base': ['1rem',     { lineHeight: '1.8' }],
-        'lg':   ['1.125rem', { lineHeight: '1.85' }],
-        'xl':   ['1.25rem',  { lineHeight: '1.75' }],
-        '2xl':  ['1.5rem',   { lineHeight: '1.6' }],
-        '3xl':  ['1.875rem', { lineHeight: '1.4' }],
-        '4xl':  ['2.25rem',  { lineHeight: '1.25' }],
+        'xs': ['0.75rem', { lineHeight: '1.6' }],
+        'sm': ['0.875rem', { lineHeight: '1.7' }],
+        'base': ['1rem', { lineHeight: '1.8' }],
+        'lg': ['1.125rem', { lineHeight: '1.85' }],
+        'xl': ['1.25rem', { lineHeight: '1.75' }],
+        '2xl': ['1.5rem', { lineHeight: '1.6' }],
+        '3xl': ['1.875rem', { lineHeight: '1.4' }],
+        '4xl': ['2.25rem', { lineHeight: '1.25' }],
       },
 
       letterSpacing: {
-        'zen':   '0.03em',
+        'zen': '0.03em',
         'wider': '0.05em',
-        'wide':  '0.025em',
+        'wide': '0.025em',
       },
 
       // ─────────────────────────────────────────
@@ -213,14 +213,14 @@ module.exports = {
       // ─────────────────────────────────────────
       maxWidth: {
         'content': '72ch',
-        'prose':   '68ch',
+        'prose': '68ch',
       },
 
       // ─────────────────────────────────────────
       //  Border Radius
       // ─────────────────────────────────────────
       borderRadius: {
-        'zen':  '6px',
+        'zen': '6px',
         'card': '10px',
         'pill': '9999px',
       },
@@ -234,31 +234,31 @@ module.exports = {
 
       keyframes: {
         'fade-in': {
-          '0%':   { opacity: '0', transform: 'translateY(6px)' },
+          '0%': { opacity: '0', transform: 'translateY(6px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },
         },
         'slide-in': {
-          '0%':   { opacity: '0', transform: 'translateX(-8px)' },
+          '0%': { opacity: '0', transform: 'translateX(-8px)' },
           '100%': { opacity: '1', transform: 'translateX(0)' },
         },
         'shimmer': {
-          '0%':   { backgroundPosition: '-200% 0' },
+          '0%': { backgroundPosition: '-200% 0' },
           '100%': { backgroundPosition: '200% 0' },
         },
       },
 
       animation: {
-        'fade-in':  'fade-in 0.35s ease-out both',
+        'fade-in': 'fade-in 0.35s ease-out both',
         'slide-in': 'slide-in 0.3s ease-out both',
-        'shimmer':  'shimmer 2s linear infinite',
+        'shimmer': 'shimmer 2s linear infinite',
       },
 
       // ─────────────────────────────────────────
-      //  Box Shadows — soft, organic
+      //  Box Shadows - soft, organic
       // ─────────────────────────────────────────
       boxShadow: {
         'zen-sm': '0 1px 3px rgba(44, 42, 41, 0.06), 0 1px 2px rgba(44, 42, 41, 0.04)',
-        'zen':    '0 4px 12px rgba(44, 42, 41, 0.08), 0 2px 4px rgba(44, 42, 41, 0.04)',
+        'zen': '0 4px 12px rgba(44, 42, 41, 0.08), 0 2px 4px rgba(44, 42, 41, 0.04)',
         'zen-lg': '0 8px 24px rgba(44, 42, 41, 0.10), 0 4px 8px rgba(44, 42, 41, 0.06)',
         'matcha': '0 4px 14px rgba(122, 139, 105, 0.25)',
       },

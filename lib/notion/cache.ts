@@ -1,5 +1,5 @@
 /**
- * lib/notion/cache.ts — Shared in-memory cache, TTL constants, and deduplication maps
+ * lib/notion/cache.ts - Shared in-memory cache, TTL constants, and deduplication maps
  * ───────────────────────────────────────────────────────────────────────────────────
  * Preserves the existing `globalThis.__notionCache`, `globalThis.__notionI18nWarnings`,
  * and `globalThis.__notionImageRefreshInFlight` stores so warm server instances and

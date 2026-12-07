@@ -5,13 +5,13 @@ import {
   formatOptionDisplayLabels,
   getOptionDisplayLabel,
 } from '../../lib/study/exam-shuffle'
-import { shouldIgnoreStudyShortcut } from '../../lib/study/keyboard'
 import type { BookmarkSyncSnapshot } from '../../lib/study/bookmark-sync'
 import {
   buildActiveRecallExamHref,
   computeReviewFilterCounts,
   filterReviewItems,
   getUnbookmarkedIncorrectQuestionIds,
+  handleResultReviewKeyDown,
   reconcileReviewIndex,
   RESULT_REVIEW_FILTERS,
   type ResultReviewFilter,
@@ -20,6 +20,13 @@ import {
 import StudyRichText from './StudyRichText'
 import { StudyLink } from './StudyNavigationContext'
 import { ZenPendingDot } from './StudySkeletons'
+import { useQuestionScrollReset } from './useQuestionScrollReset'
+import {
+  MOBILE_NAV_BTN_SECONDARY,
+  NavNextIcon,
+  NavPrevIcon,
+  StudyMobileNavBar,
+} from './StudyMobileNavBar'
 
 function CheckIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
   return (
@@ -176,6 +183,9 @@ export default function ResultReviewSection({
   const currentItem = filteredItems[safeIndex] ?? null
   const canGoPrevious = safeIndex > 0 && !disabled
   const canGoNext = safeIndex < filteredItems.length - 1 && !disabled
+  const reviewCardRef = useRef<HTMLElement>(null)
+
+  useQuestionScrollReset(reviewCardRef, currentItem?.questionId ?? null)
 
   // Track brief "Saved" confirmation only after a real persistence event in this view
   const [showSavedLabel, setShowSavedLabel] = useState(false)
@@ -205,21 +215,16 @@ export default function ResultReviewSection({
     }
   }, [safeIndex, reviewIndex, onChangeIndex])
 
-  // Left / Right arrow keyboard navigation guarded against interactive & editable controls
+  // ArrowLeft / ArrowRight / Enter keyboard navigation guarded against interactive & editable controls
   useEffect(() => {
     if (disabled || filteredItems.length <= 1) return
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-      if (shouldIgnoreStudyShortcut(event)) return
-
-      if (event.key === 'ArrowLeft' && safeIndex > 0) {
-        event.preventDefault()
-        onChangeIndex(safeIndex - 1)
-      } else if (event.key === 'ArrowRight' && safeIndex < filteredItems.length - 1) {
-        event.preventDefault()
-        onChangeIndex(safeIndex + 1)
-      }
+      handleResultReviewKeyDown(event, {
+        safeIndex,
+        filteredLength: filteredItems.length,
+        onChangeIndex,
+      })
     }
 
     window.addEventListener('keydown', handleKeyDown)
@@ -377,8 +382,9 @@ export default function ResultReviewSection({
         </div>
       ) : (
         <article
+          ref={reviewCardRef}
           key={currentItem.questionId}
-          className="rounded-card p-5 sm:p-7 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5 animate-study-feedback"
+          className="rounded-card p-5 sm:p-7 mb-20 sm:mb-0 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5 animate-study-feedback"
         >
           {/* Card Header: Position, Original Q#, Topic, Verdict, Bookmark Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -433,6 +439,45 @@ export default function ResultReviewSection({
                 {bookmarks[currentItem.questionId] ? '★ Bookmarked' : '☆ Bookmark'}
               </button>
             </div>
+          </div>
+
+          {/* ── Top Sticky Review Navigation (desktop; mobile uses fixed centered bottom bar) ── */}
+          <div
+            role="group"
+            aria-label="Review question navigation"
+            className="hidden sm:flex sticky top-14 z-20 -mx-5 sm:-mx-7 px-5 sm:px-7 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
+          >
+            <button
+              type="button"
+              disabled={!canGoPrevious}
+              aria-keyshortcuts="ArrowLeft"
+              onClick={() => onChangeIndex(safeIndex - 1)}
+              className="px-3.5 py-1.5 rounded-zen text-xs font-medium text-ink-600 dark:text-sage-300 bg-rice-paper-100/80 dark:bg-tea-slate-300/60 border border-rice-paper-400/75 dark:border-tea-slate-50/55 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              ← Previous
+            </button>
+
+            <span className="text-xs font-mono text-ink-500 dark:text-sage-400 tabular-nums">
+              {safeIndex + 1} / {filteredItems.length}
+              {filteredItems.length > 1 && (
+                <span className="hidden sm:inline ml-2 opacity-70">· ← / → / Enter</span>
+              )}
+            </span>
+
+            <button
+              type="button"
+              disabled={!canGoNext}
+              aria-keyshortcuts="ArrowRight Enter"
+              onClick={() => onChangeIndex(safeIndex + 1)}
+              className="px-3.5 py-1.5 rounded-zen text-xs font-medium text-ink-600 dark:text-sage-300 bg-rice-paper-100/80 dark:bg-tea-slate-300/60 border border-rice-paper-400/75 dark:border-tea-slate-50/55 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Next →
+              {canGoNext && (
+                <span className="hidden sm:inline font-mono text-[0.68rem] opacity-65 ml-1.5">
+                  (Enter)
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Question Prompt & Images */}
@@ -532,37 +577,38 @@ export default function ResultReviewSection({
               />
             </div>
           )}
-
-          {/* Previous / Next Navigation Footer */}
-          <div className="pt-4 border-t border-rice-paper-400/55 dark:border-tea-slate-50/40 flex items-center justify-between gap-3">
-            <button
-              type="button"
-              disabled={!canGoPrevious}
-              aria-keyshortcuts="ArrowLeft"
-              onClick={() => onChangeIndex(safeIndex - 1)}
-              className="px-3.5 py-2 rounded-zen text-xs font-medium text-ink-600 dark:text-sage-300 bg-rice-paper-100/80 dark:bg-tea-slate-300/60 border border-rice-paper-400/75 dark:border-tea-slate-50/55 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              ← Previous
-            </button>
-
-            <span className="text-xs font-mono text-ink-400 dark:text-sage-500 tabular-nums">
-              {safeIndex + 1} / {filteredItems.length}
-              {filteredItems.length > 1 && (
-                <span className="hidden sm:inline ml-2 opacity-75">· ← / →</span>
-              )}
-            </span>
-
-            <button
-              type="button"
-              disabled={!canGoNext}
-              aria-keyshortcuts="ArrowRight"
-              onClick={() => onChangeIndex(safeIndex + 1)}
-              className="px-3.5 py-2 rounded-zen text-xs font-medium text-ink-600 dark:text-sage-300 bg-rice-paper-100/80 dark:bg-tea-slate-300/60 border border-rice-paper-400/75 dark:border-tea-slate-50/55 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Next →
-            </button>
-          </div>
         </article>
+      )}
+
+      {/* ── Mobile Fixed Centered Icon Navigation ── */}
+      {currentItem && (
+        <StudyMobileNavBar ariaLabel="Mobile review question navigation">
+          <button
+            type="button"
+            disabled={!canGoPrevious}
+            aria-label="Previous reviewed question"
+            title="Previous"
+            onClick={() => onChangeIndex(safeIndex - 1)}
+            className={MOBILE_NAV_BTN_SECONDARY}
+          >
+            <NavPrevIcon />
+          </button>
+
+          <span className="min-w-[3rem] text-center font-mono text-xs tabular-nums text-ink-500 dark:text-sage-400">
+            {safeIndex + 1}/{filteredItems.length}
+          </span>
+
+          <button
+            type="button"
+            disabled={!canGoNext}
+            aria-label="Next reviewed question"
+            title="Next"
+            onClick={() => onChangeIndex(safeIndex + 1)}
+            className={MOBILE_NAV_BTN_SECONDARY}
+          >
+            <NavNextIcon />
+          </button>
+        </StudyMobileNavBar>
       )}
     </section>
   )

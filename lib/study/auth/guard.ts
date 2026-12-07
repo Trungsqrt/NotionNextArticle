@@ -1,5 +1,5 @@
 /**
- * lib/study/auth/guard.ts — Server-side authorization & data-access guards
+ * lib/study/auth/guard.ts - Server-side authorization & data-access guards
  * ────────────────────────────────────────────────────────────────────────
  * Enforces authentication, role checks, and cross-user isolation at the
  * server-side data-access boundary (RSC pages and Route Handlers), never

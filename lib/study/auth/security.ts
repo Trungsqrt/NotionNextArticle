@@ -1,5 +1,5 @@
 /**
- * lib/study/auth/security.ts — Rate limiting, CSRF protection & private headers
+ * lib/study/auth/security.ts - Rate limiting, CSRF protection & private headers
  * ──────────────────────────────────────────────────────────────────────────────
  * Supports shared distributed rate limiting via Upstash Redis REST API when
  * `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured, with
@@ -146,7 +146,7 @@ function warnMissingDistributedLimiterOnce(): void {
   hasWarnedMissingDistributedLimiter = true
   console.warn(
     '[study-auth] UPSTASH_REDIS_REST_URL/TOKEN not configured; falling back to per-instance in-memory rate limiting. ' +
-      'Configure Upstash Redis or Vercel Firewall WAF for global login rate limiting.'
+    'Configure Upstash Redis or Vercel Firewall WAF for global login rate limiting.'
   )
 }
 

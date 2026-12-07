@@ -50,7 +50,7 @@ export function parseCliArgs(
 
 export function printHelp(): void {
   console.log(`
-ServiceNow Knowledge Hub — Local Notion AI Translation Worker (TypeScript)
+ServiceNow Knowledge Hub - Local Notion AI Translation Worker (TypeScript)
 
 Usage:
   pnpm translate:worker                     Run continuous polling worker (default: 60s)

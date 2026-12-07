@@ -1,5 +1,5 @@
 /**
- * proxy.ts — Next.js 16 edge routing guard for Private Study Room
+ * proxy.ts - Next.js 16 edge routing guard for Private Study Room
  * ────────────────────────────────────────────────────────────────
  * Applies defense-in-depth headers (`X-Robots-Tag`, `Cache-Control: no-store`)
  * and fast unauthenticated gating on `/study/*` and `/api/study/*`.
@@ -23,7 +23,7 @@ function applyPrivateHeaders(response: NextResponse): NextResponse {
 function hasSessionCookie(request: NextRequest): boolean {
   return Boolean(
     request.cookies.get(COOKIE_PROD)?.value ||
-      request.cookies.get(COOKIE_DEV)?.value
+    request.cookies.get(COOKIE_DEV)?.value
   )
 }
 

@@ -1,5 +1,5 @@
 /**
- * lib/study/services/recall-service.ts — Active Recall + FSRS orchestration
+ * lib/study/services/recall-service.ts - Active Recall + FSRS orchestration
  * ──────────────────────────────────────────────────────────────────────────
  * Coordinates due/new queue selection, explicit answer revelation, idempotent
  * review submission (`eventId`), optimistic concurrency checks (`expectedRevision`),
@@ -184,9 +184,9 @@ async function reconcileCardStateUnderLease(
   const [existingState, latestEvent] = preloaded
     ? [preloaded.existingState, preloaded.latestEvent]
     : await Promise.all([
-        repos.cardStates.findByUserAndQuestion(userId, questionId),
-        repos.reviewEvents.findLatestByUserAndQuestion(userId, questionId),
-      ])
+      repos.cardStates.findByUserAndQuestion(userId, questionId),
+      repos.reviewEvents.findLatestByUserAndQuestion(userId, questionId),
+    ])
 
   if (!latestEvent || !isStateStaleRelativeToEvent(existingState, latestEvent)) {
     return { state: existingState, reconciled: false }
@@ -354,7 +354,7 @@ export async function getRecallQueue(
     return published.filter((exam) => allowedExamSet.has(exam.examId))
   }
 
-  // Only read published exams with bookmarks and current card states — never scan full review history
+  // Only read published exams with bookmarks and current card states - never scan full review history
   const [exams, userStates] = await Promise.all([
     loadRelevantPublishedExams(),
     repos.cardStates.listByUser(userId),
@@ -386,8 +386,8 @@ export async function getRecallQueue(
   // strictly before applying queue limits and computing rating previews.
   const bookmarkedByExamSets = bookmarksByExam
     ? new Map(
-        Object.entries(bookmarksByExam).map(([eId, qIds]) => [eId, normalizeBookmarkedIds(qIds)])
-      )
+      Object.entries(bookmarksByExam).map(([eId, qIds]) => [eId, normalizeBookmarkedIds(qIds)])
+    )
     : null
   const bookmarkedQuestions = allQuestions.filter((q) =>
     bookmarkedByExamSets

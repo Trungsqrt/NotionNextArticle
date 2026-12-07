@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/dashboard.ts — Dashboard local progress aggregation
+ * lib/study/local-progress/dashboard.ts - Dashboard local progress aggregation
  * ────────────────────────────────────────────────────────────────────────────
  * Combines locally persisted Practice attempts, Practice completion summaries,
  * and server-graded Mock Exam summaries into per-collection and overview metrics

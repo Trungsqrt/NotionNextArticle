@@ -1,5 +1,5 @@
 /**
- * lib/study/services/bookmark-service.ts — Synchronized Study Bookmarks service
+ * lib/study/services/bookmark-service.ts - Synchronized Study Bookmarks service
  * ──────────────────────────────────────────────────────────────────────────────
  * Persists user- and exam-scoped bookmarked question IDs in the private Notion
  * `Study Bookmarks` database.

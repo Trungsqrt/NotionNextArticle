@@ -1,5 +1,5 @@
 /**
- * lib/study/timezone.ts — IANA timezone validation & local calendar-day bucketing
+ * lib/study/timezone.ts - IANA timezone validation & local calendar-day bucketing
  * ───────────────────────────────────────────────────────────────────────────────
  * Uses the built-in `Intl.DateTimeFormat` API (zero external dependencies) to:
  * - Detect the browser's IANA timezone safely.

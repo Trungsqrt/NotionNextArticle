@@ -310,7 +310,7 @@ function buildPracticePrompts(overrides?: Partial<StudyQuestionPrompt>[]): Study
   return base.map((q, idx) => ({ ...q, ...(overrides[idx] || {}) }))
 }
 
-describe('Task C1 — Upcoming Reviews Timezone & DST Bucketing', () => {
+describe('Task C1 - Upcoming Reviews Timezone & DST Bucketing', () => {
   it('validates IANA timezones and falls back safely to UTC when missing or invalid', () => {
     assert.equal(normalizeIanaTimeZone('UTC'), 'UTC')
     assert.equal(normalizeIanaTimeZone('Asia/Ho_Chi_Minh'), 'Asia/Ho_Chi_Minh')
@@ -457,7 +457,7 @@ describe('Task C1 — Upcoming Reviews Timezone & DST Bucketing', () => {
   })
 })
 
-describe('Task C1 — /api/study/recall/queue Route Timezone Handling', () => {
+describe('Task C1 - /api/study/recall/queue Route Timezone Handling', () => {
   const savedEnv = {
     STUDY_SESSION_SECRET: process.env.STUDY_SESSION_SECRET,
     STUDY_NOTION_TOKEN: process.env.STUDY_NOTION_TOKEN,
@@ -625,7 +625,7 @@ describe('Task C1 — /api/study/recall/queue Route Timezone Handling', () => {
   })
 })
 
-describe('Task C2 — Practice Question Content Version Validation & Restoration', () => {
+describe('Task C2 - Practice Question Content Version Validation & Restoration', () => {
   it('persists questionVersions and restores unchanged questions cleanly', () => {
     const storage = createMemoryStorage()
     const prompts = buildPracticePrompts()
@@ -880,7 +880,7 @@ describe('Task C2 — Practice Question Content Version Validation & Restoration
   })
 })
 
-describe('Task C3 — LocalStorage Persistence Failures & Idempotent Recovery', () => {
+describe('Task C3 - LocalStorage Persistence Failures & Idempotent Recovery', () => {
   it('detects unavailable storage and QuotaExceededError on Practice attempt & summary writes, and recovers cleanly', () => {
     // 1. Unavailable storage (null)
     assert.equal(

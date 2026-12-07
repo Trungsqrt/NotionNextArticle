@@ -1,5 +1,5 @@
 /**
- * lib/study/exam-shuffle.ts — Dependency-free Mock Exam randomization utilities
+ * lib/study/exam-shuffle.ts - Dependency-free Mock Exam randomization utilities
  * ──────────────────────────────────────────────────────────────────────────────
  * Provides pure, non-mutating Fisher–Yates shuffling, positional display labels
  * (A, B, C, ...), order-dependent question detection, and review-order restoration

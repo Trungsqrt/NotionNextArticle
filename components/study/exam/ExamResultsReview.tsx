@@ -173,7 +173,7 @@ export function ExamResultsReview({
               Exam Results
             </span>
             <h1 className="font-serif text-3xl font-medium text-ink-700 dark:text-sage-100 mt-1 mb-1">
-              {result.scorePercent}% — {result.passed ? 'Passed' : 'Not Yet Passed'}
+              {result.scorePercent}% - {result.passed ? 'Passed' : 'Not Yet Passed'}
             </h1>
             <p className="text-xs text-ink-400 dark:text-sage-500 m-0">
               Pass threshold: {result.passThresholdPercent}% · {result.totalQuestions} questions

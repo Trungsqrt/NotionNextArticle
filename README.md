@@ -1,4 +1,4 @@
-# ServiceNow Knowledge Hub — Wabi-Sabi & Matcha Theme
+# ServiceNow Knowledge Hub - Wabi-Sabi & Matcha Theme
 
 > A serene, Japanese-inspired learning platform built with **Next.js (App Router)**, **TypeScript**, and the **official Notion API**. It combines a public bilingual (EN/VI) **Knowledge Hub**, a private **Study Room** (Practice Mode, Mock Exams, and FSRS Active Recall), and a local **AI Translation Worker**.
 
@@ -184,7 +184,7 @@ When a visitor opens an article (for example `/servicenow-handbook`), the reques
 - `components/study/RecallSessionClient.tsx` uses `components/study/recall/useRecallSession.ts` to fetch the queue from `GET /api/study/recall/queue` (`lib/study/services/recall-service.ts`), which loads bookmarked questions first, orders due cards before new cards, and groups future **Upcoming Reviews** (`Later Today`, `Tomorrow`, `Next 3 Days`, `Next 7 Days`, `Later`) using the browser's IANA timezone (`Intl.DateTimeFormat().resolvedOptions().timeZone`, validated via `lib/study/timezone.ts` with safe fallback to `UTC` and DST-aware local calendar-day boundaries). All persisted FSRS timestamps and due dates remain UTC ISO-8601 strings.
 - Clicking reveal fetches the answer/explanation via `POST /api/study/recall/reveal`.
 - Submitting a rating (`Again`, `Hard`, `Good`, `Easy`) calls `POST /api/study/recall/review`, which acquires a per-card lock (`distributed-lock.ts`), computes the next schedule via `lib/study/fsrs/scheduler.ts` (`ts-fsrs`), writes an idempotent `ReviewEvent`, and saves `FsrsCardState` with optimistic revision concurrency.
-- Removing a bookmark from Active Recall (`useRecallBookmarks.ts` + `lib/study/recall-removal.ts`) excludes the card immediately without deleting its FSRS history—if re-bookmarked later, its FSRS state is reused.
+- Removing a bookmark from Active Recall (`useRecallBookmarks.ts` + `lib/study/recall-removal.ts`) excludes the card immediately without deleting its FSRS history-if re-bookmarked later, its FSRS state is reused.
 
 #### LocalStorage Persistence Limitations
 - Practice Mode attempts/summaries and Mock Exam score summaries are stored in browser `localStorage` scoped by `(userId, examId)` (device- and browser-specific; never synced across devices and never containing answer keys, explanations, or tokens).
@@ -475,7 +475,7 @@ The worker runs locally on your Windows PC and does **not** require `pnpm dev` o
   pnpm translate --page <32_char_or_uuid_page_id> --dry-run
   ```
 
-Press `Ctrl+C` in PowerShell at any time for a **graceful shutdown** — the worker will finish the active article job (if one is in progress), release `.translation-worker.lock`, and exit cleanly.
+Press `Ctrl+C` in PowerShell at any time for a **graceful shutdown** - the worker will finish the active article job (if one is in progress), release `.translation-worker.lock`, and exit cleanly.
 
 ### 5. Reviewing and Publishing a Translated Article
 
@@ -520,7 +520,7 @@ Press `Ctrl+C` in PowerShell at any time for a **graceful shutdown** — the wor
 
 ## Google Analytics 4 (GA4)
 
-This application includes an optional, lightweight integration with **Google Analytics 4 (GA4)** using Next.js's official `@next/third-parties/google` package. It tracks homepage visits, dynamic article pages (`/[...slug]`), and both English and Vietnamese articles using GA4's built-in automatic events and Enhanced Measurement — with no custom database, authentication, or backend API required.
+This application includes an optional, lightweight integration with **Google Analytics 4 (GA4)** using Next.js's official `@next/third-parties/google` package. It tracks homepage visits, dynamic article pages (`/[...slug]`), and both English and Vietnamese articles using GA4's built-in automatic events and Enhanced Measurement - with no custom database, authentication, or backend API required.
 
 If `NEXT_PUBLIC_GA_MEASUREMENT_ID` is not set, GA4 is completely disabled and no analytics scripts are loaded.
 
@@ -570,9 +570,9 @@ Restart the development server (`pnpm dev`) after updating `.env.local`.
 
 1. In Google Analytics, go to **Admin → Data collection and modification → Data streams** and select your Web Data Stream.
 2. Ensure **Enhanced measurement** is enabled, then click the gear icon to review individual toggles:
-   - **Page views** (ON) — expand **Show advanced settings** and confirm **Page changes based on browser history events** is checked. This enables automatic `page_view` tracking across Next.js client-side navigation without duplicate events.
-   - **Scrolls** (ON) — automatically tracks 90% scroll depth.
-   - **Outbound clicks** (ON) — automatically tracks clicks on external links.
+   - **Page views** (ON) - expand **Show advanced settings** and confirm **Page changes based on browser history events** is checked. This enables automatic `page_view` tracking across Next.js client-side navigation without duplicate events.
+   - **Scrolls** (ON) - automatically tracks 90% scroll depth.
+   - **Outbound clicks** (ON) - automatically tracks clicks on external links.
    - **File downloads** / **Video engagement** (optional, ON by default).
 3. Click **Save**.
 
@@ -616,14 +616,14 @@ Because this initial setup intentionally avoids custom events and backend pipeli
 
 ## Contact & Feedback
 
-The website provides a lightweight, bilingual (EN / VI) contact and article-feedback workflow at `/contact`, backed by **Formspree** — with no custom database, user accounts, SMTP server, or backend API routes required.
+The website provides a lightweight, bilingual (EN / VI) contact and article-feedback workflow at `/contact`, backed by **Formspree** - with no custom database, user accounts, SMTP server, or backend API routes required.
 
 If `NEXT_PUBLIC_FORMSPREE_FORM_ID` is not set, `/contact` renders safely with a friendly configuration notice and does not attempt any submissions.
 
 ### 1. Create a Free Formspree Account
 
 1. Visit [formspree.io](https://formspree.io/) and sign up for a free account.
-2. Verify your email address when prompted — this is the default inbox where contact messages will be delivered.
+2. Verify your email address when prompted - this is the default inbox where contact messages will be delivered.
 
 ### 2. Create a Contact Form in Formspree
 
@@ -669,7 +669,7 @@ Restart the development server (`pnpm dev`) after updating `.env.local`.
 
 ### 7. Free-Tier Limitations
 
-- Formspree's free tier includes a monthly submission allowance (commonly 50 submissions/month — check Formspree's current pricing page for up-to-date limits) and standard spam filtering.
+- Formspree's free tier includes a monthly submission allowance (commonly 50 submissions/month - check Formspree's current pricing page for up-to-date limits) and standard spam filtering.
 - File attachments, custom webhooks, and higher monthly quotas require a paid Formspree plan.
 
 ### 8. How Article-Specific Feedback Works
@@ -709,7 +709,7 @@ pnpm build
 | Source page switches to `Needs Review` with `[Duplicate Prevented]` | A Vietnamese page (`Locale = vi`) with the same `Translation Group ID` already exists in the database. Inspect the existing page ID listed in `Translation Error`. |
 | Source page stays in `Processing` after a PC reboot | The worker automatically detects any job stuck in `Processing` for more than 30 minutes (`TRANSLATION_STALE_TIMEOUT_MS`), checks whether the target page was already created, and safely resumes or finalizes it without creating duplicates. |
 | `Missing Notion API token` or `401 Unauthorized` | Verify `NOTION_TOKEN` (for Knowledge Hub / Translation Worker) or `STUDY_NOTION_TOKEN` (for Study Room) in `.env.local` and confirm the Notion integration is connected to the target database with the required capabilities. |
-| `Translation Status` is `Needs Review` after completion | Check the `Translation Error` column on the English row — it lists any `synced_block`, `child_page`, `child_database`, unsupported block, or expired media asset that needs a quick manual check before publishing. |
+| `Translation Status` is `Needs Review` after completion | Check the `Translation Error` column on the English row - it lists any `synced_block`, `child_page`, `child_database`, unsupported block, or expired media asset that needs a quick manual check before publishing. |
 
 ---
 

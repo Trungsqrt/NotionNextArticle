@@ -606,16 +606,14 @@ export default function ZenStillLife({ currentSlug = '' }: ZenStillLifeProps) {
     >
       <div className="flex items-center justify-between pt-0.5 px-1">
         <span
-          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.68rem] font-serif tracking-wider bg-matcha-100/60 dark:bg-matcha-900/30 text-matcha-800 dark:text-matcha-300 border border-matcha-200/50 dark:border-matcha-800/40 transition-opacity duration-500 ${
-            isTransitioning ? 'opacity-30' : 'opacity-100'
-          }`}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.68rem] font-serif tracking-wider bg-matcha-100/60 dark:bg-matcha-900/30 text-matcha-800 dark:text-matcha-300 border border-matcha-200/50 dark:border-matcha-800/40 transition-opacity duration-500 ${isTransitioning ? 'opacity-30' : 'opacity-100'
+            }`}
         >
           <span className="text-[0.6rem] text-matcha-600 dark:text-matcha-400">✦</span> {activeItem.kanjiTitle}
         </span>
         <span
-          className={`text-[0.68rem] font-serif tracking-widest text-ink-300 dark:text-sage-600 transition-opacity duration-500 ${
-            isTransitioning ? 'opacity-30' : 'opacity-100'
-          }`}
+          className={`text-[0.68rem] font-serif tracking-widest text-ink-300 dark:text-sage-600 transition-opacity duration-500 ${isTransitioning ? 'opacity-30' : 'opacity-100'
+            }`}
         >
           {currentIndex + 1} / {STILL_LIFE_ITEMS.length}
         </span>
@@ -631,24 +629,22 @@ export default function ZenStillLife({ currentSlug = '' }: ZenStillLifeProps) {
       </svg>
 
       <div
-        className={`my-auto py-2 transition-opacity duration-500 ease-in-out ${
-          isTransitioning ? 'opacity-0 pointer-events-none' : 'opacity-100'
-        }`}
+        className={`my-auto py-2 transition-opacity duration-500 ease-in-out ${isTransitioning ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
       >
         {activeItem.renderSvg()}
       </div>
 
       <div
-        className={`mt-auto px-1.5 pb-1 text-center transition-opacity duration-500 ease-in-out ${
-          isTransitioning ? 'opacity-0' : 'opacity-100'
-        }`}
+        className={`mt-auto px-1.5 pb-1 text-center transition-opacity duration-500 ease-in-out ${isTransitioning ? 'opacity-0' : 'opacity-100'
+          }`}
       >
         <p className="font-serif italic text-[0.82rem] leading-relaxed text-ink-600 dark:text-sage-300 mb-1.5">
           &ldquo;{activeItem.quote}&rdquo;
         </p>
         <div className="flex items-center justify-center gap-2">
           <span className="text-[0.65rem] tracking-wider uppercase text-ink-400 dark:text-sage-500 font-sans">
-            — {activeItem.author}
+            - {activeItem.author}
           </span>
         </div>
         <p className="mt-2.5 text-[0.62rem] text-ink-300 dark:text-sage-600 font-serif italic tracking-wide group-hover:text-matcha-600 dark:group-hover:text-matcha-400 transition-colors duration-300">

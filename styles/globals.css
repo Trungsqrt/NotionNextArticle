@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   globals.css — ServiceNow Knowledge Hub
+   globals.css - ServiceNow Knowledge Hub
    Base Tailwind directives + theme imports
    Fonts are loaded via next/font/google in app/layout.js
    ═══════════════════════════════════════════════════════════════════════ */
@@ -43,7 +43,7 @@
     @apply bg-tea-slate-300 text-sage-200;
   }
 
-  /* Photographic thumbnails & images in dark mode — dusk/natural film calibration */
+  /* Photographic thumbnails & images in dark mode - dusk/natural film calibration */
   .dark img {
     filter: brightness(0.88) contrast(0.98) saturate(0.88);
   }
@@ -58,7 +58,7 @@
     font-weight: 600;
   }
 
-  /* Scrollbar — thin & organic */
+  /* Scrollbar - thin & organic */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -99,7 +99,7 @@
     color: #e5e1d7;
   }
 
-  /* Focus ring — matcha green (light) / moss green (dark) */
+  /* Focus ring - matcha green (light) / moss green (dark) */
   :focus-visible {
     outline: 2px solid #7a8b69;
     outline-offset: 2px;
@@ -156,7 +156,7 @@
 }
 
 /* ───────────────────────────────────────────────
-   Utility layer — custom helpers
+   Utility layer - custom helpers
 ─────────────────────────────────────────────── */
 @layer utilities {
   .text-balance {

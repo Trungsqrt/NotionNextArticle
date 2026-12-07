@@ -1,5 +1,5 @@
 /**
- * lib/notion/navigation.ts — Lesson & sibling page navigation
+ * lib/notion/navigation.ts - Lesson & sibling page navigation
  * ───────────────────────────────────────────────────────────
  * Resolves previous/next sibling articles for both embedded/course database
  * items (ordered by `Order` and scoped by locale / `parentTitle`) and nested

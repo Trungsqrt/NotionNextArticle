@@ -241,7 +241,7 @@ function buildShuffleQuestions(): StudyQuestion[] {
   ]
 }
 
-describe('Mock Exam — Question & Answer Option Randomization', () => {
+describe('Mock Exam - Question & Answer Option Randomization', () => {
   it('produces different question and option orders across new exam sessions', async () => {
     const { repos, exam } = createMockExamTestRepos(buildShuffleQuestions())
     const nowSec = 1_772_359_200

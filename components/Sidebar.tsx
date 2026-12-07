@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * Sidebar.tsx — Wabi-Sabi Course Navigation Sidebar
+ * Sidebar.tsx - Wabi-Sabi Course Navigation Sidebar
  * ──────────────────────────────────────────────────
  * Sticky left-hand sidebar showing the course module / lesson tree or Zen Still Life.
  */
@@ -187,17 +187,17 @@ function ModuleGroup({
                     'border-l-2',
                     isActive
                       ? [
-                          'border-matcha-500 dark:border-matcha-700',
-                          'bg-matcha-50/70 dark:bg-matcha-700/20',
-                          'text-matcha-500 dark:text-matcha-300 font-medium',
-                        ].join(' ')
+                        'border-matcha-500 dark:border-matcha-700',
+                        'bg-matcha-50/70 dark:bg-matcha-700/20',
+                        'text-matcha-500 dark:text-matcha-300 font-medium',
+                      ].join(' ')
                       : [
-                          'border-rice-paper-400/50 dark:border-tea-slate-50/30',
-                          'text-ink-500 dark:text-sage-400',
-                          'hover:bg-rice-paper-300/50 dark:hover:bg-tea-slate-200/30',
-                          'hover:text-ink-700 dark:hover:text-sage-200',
-                          'hover:border-matcha-300 dark:hover:border-matcha-800',
-                        ].join(' '),
+                        'border-rice-paper-400/50 dark:border-tea-slate-50/30',
+                        'text-ink-500 dark:text-sage-400',
+                        'hover:bg-rice-paper-300/50 dark:hover:bg-tea-slate-200/30',
+                        'hover:text-ink-700 dark:hover:text-sage-200',
+                        'hover:border-matcha-300 dark:hover:border-matcha-800',
+                      ].join(' '),
                   ].join(' ')}
                   aria-current={isActive ? 'page' : undefined}
                 >
@@ -364,7 +364,7 @@ export default function Sidebar({
 
         {/* ── Scrollable content */}
         <div className="flex-1 overflow-y-auto overscroll-contain py-3 px-1.5 flex flex-col">
-          {/* Zen Still Life Artwork — displayed when sidebar has no module tree */}
+          {/* Zen Still Life Artwork - displayed when sidebar has no module tree */}
           {modules.length === 0 && tableOfContents.length === 0 && (
             <ZenStillLife currentSlug={currentSlug || pathname} />
           )}

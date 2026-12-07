@@ -1,5 +1,5 @@
 /**
- * lib/study/result-review.ts — Shared pure helpers for post-exam & practice review
+ * lib/study/result-review.ts - Shared pure helpers for post-exam & practice review
  * ─────────────────────────────────────────────────────────────────────────────────
  * Provides deterministic review filtering, default filter selection, accurate
  * counts, review position reconciliation, bulk incorrect bookmark selection, and
@@ -10,6 +10,7 @@ import type { StudyQuestionPrompt } from './types'
 import type { GradedExamResult } from './services/exam-service'
 import type { GradedQuestionResult, OptionFeedbackItem } from './services/grading'
 import type { BookmarkSyncController } from './bookmark-sync'
+import { shouldIgnoreStudyShortcut, type KeyboardEventLike } from './keyboard'
 
 export type ResultReviewFilter = 'all' | 'incorrect' | 'correct' | 'skipped' | 'bookmarked'
 
@@ -44,12 +45,12 @@ export const RESULT_REVIEW_FILTERS: ReadonlyArray<{
   key: ResultReviewFilter
   label: string
 }> = [
-  { key: 'all', label: 'All' },
-  { key: 'incorrect', label: 'Incorrect' },
-  { key: 'correct', label: 'Correct' },
-  { key: 'skipped', label: 'Skipped' },
-  { key: 'bookmarked', label: 'Bookmarked' },
-]
+    { key: 'all', label: 'All' },
+    { key: 'incorrect', label: 'Incorrect' },
+    { key: 'correct', label: 'Correct' },
+    { key: 'skipped', label: 'Skipped' },
+    { key: 'bookmarked', label: 'Bookmarked' },
+  ]
 
 /**
  * Normalizes Mock Exam graded results into focused review items while preserving
@@ -193,7 +194,7 @@ export function getUnbookmarkedIncorrectQuestionIds(
 
 /**
  * Explicitly enqueues all unbookmarked incorrect questions as `'add'` operations
- * through the existing `BookmarkSyncController` — never calling `toggle()` and
+ * through the existing `BookmarkSyncController` - never calling `toggle()` and
  * never removing existing bookmarks.
  */
 export function bookmarkAllIncorrectAnswers(
@@ -214,4 +215,40 @@ export function buildActiveRecallExamHref(examId: string): string {
   const cleanId = examId.trim()
   if (!cleanId) return '/study/flashcards'
   return `/study/flashcards?examId=${encodeURIComponent(cleanId)}`
+}
+
+export interface ResultReviewKeyEvent extends KeyboardEventLike {
+  preventDefault: () => void
+}
+
+/**
+ * Pure keydown dispatcher for focused post-attempt Result Review:
+ * - ArrowLeft: Previous reviewed question in active filter
+ * - ArrowRight / Enter: Next reviewed question in active filter
+ * Respects `shouldIgnoreStudyShortcut` so bookmark controls, filter buttons,
+ * links, inputs, and dialogs retain native keyboard activation.
+ */
+export function handleResultReviewKeyDown(
+  event: ResultReviewKeyEvent,
+  params: {
+    safeIndex: number
+    filteredLength: number
+    onChangeIndex: (nextIndex: number) => void
+  }
+): void {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Enter') {
+    return
+  }
+  if (shouldIgnoreStudyShortcut(event)) return
+
+  if (event.key === 'ArrowLeft' && params.safeIndex > 0) {
+    event.preventDefault()
+    params.onChangeIndex(params.safeIndex - 1)
+  } else if (
+    (event.key === 'ArrowRight' || event.key === 'Enter') &&
+    params.safeIndex < params.filteredLength - 1
+  ) {
+    event.preventDefault()
+    params.onChangeIndex(params.safeIndex + 1)
+  }
 }

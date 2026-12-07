@@ -285,34 +285,34 @@ function createReliabilityTestHarness(options?: {
     },
     ...(options?.includeBookmarksRepo !== false
       ? {
-          bookmarks: {
-            async findByUserAndExam(userId, examId) {
-              counters.bookmarkReads += 1
-              if (failBookmarkRead) {
-                throw new Error('Simulated Notion 503 reading Study Bookmarks')
-              }
-              const v = bookmarks.get(buildBookmarkKey(userId, examId))
-              return v ? { ...v, questionIds: [...v.questionIds] } : null
-            },
-            async listByUser(userId) {
-              counters.bookmarkReads += 1
-              if (failBookmarkRead) {
-                throw new Error('Simulated Notion 503 listing Study Bookmarks')
-              }
-              return [...bookmarks.values()]
-                .filter((b) => b.userId === userId)
-                .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
-            },
-            async save(record) {
-              counters.bookmarkWrites += 1
-              bookmarks.set(record.bookmarkKey, {
-                ...record,
-                questionIds: [...record.questionIds],
-              })
-              return { ...record, questionIds: [...record.questionIds] }
-            },
+        bookmarks: {
+          async findByUserAndExam(userId, examId) {
+            counters.bookmarkReads += 1
+            if (failBookmarkRead) {
+              throw new Error('Simulated Notion 503 reading Study Bookmarks')
+            }
+            const v = bookmarks.get(buildBookmarkKey(userId, examId))
+            return v ? { ...v, questionIds: [...v.questionIds] } : null
           },
-        }
+          async listByUser(userId) {
+            counters.bookmarkReads += 1
+            if (failBookmarkRead) {
+              throw new Error('Simulated Notion 503 listing Study Bookmarks')
+            }
+            return [...bookmarks.values()]
+              .filter((b) => b.userId === userId)
+              .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
+          },
+          async save(record) {
+            counters.bookmarkWrites += 1
+            bookmarks.set(record.bookmarkKey, {
+              ...record,
+              questionIds: [...record.questionIds],
+            })
+            return { ...record, questionIds: [...record.questionIds] }
+          },
+        },
+      }
       : {}),
   }
 
@@ -418,7 +418,7 @@ function createMockRedisServer() {
   }
 }
 
-describe('Task A1 — FSRS Distributed Lock (withDistributedLock)', () => {
+describe('Task A1 - FSRS Distributed Lock (withDistributedLock)', () => {
   const savedEnv = {
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
@@ -502,7 +502,7 @@ describe('Task A1 — FSRS Distributed Lock (withDistributedLock)', () => {
     // 2. Unconfigured Redis + STUDY_DISTRIBUTED_LOCK_FAIL_CLOSED=true in production -> fails closed
     delete process.env.UPSTASH_REDIS_REST_URL
     delete process.env.UPSTASH_REDIS_REST_TOKEN
-    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+      ; (process.env as Record<string, string | undefined>).NODE_ENV = 'production'
     process.env.STUDY_DISTRIBUTED_LOCK_FAIL_CLOSED = 'true'
 
     await assert.rejects(
@@ -521,8 +521,8 @@ describe('Task A1 — FSRS Distributed Lock (withDistributedLock)', () => {
       DistributedLockUnavailableError
     )
 
-    // 3. Local development without Redis -> succeeds safely using in-process per-card mutex
-    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'development'
+      // 3. Local development without Redis -> succeeds safely using in-process per-card mutex
+      ; (process.env as Record<string, string | undefined>).NODE_ENV = 'development'
     delete process.env.STUDY_DISTRIBUTED_LOCK_FAIL_CLOSED
 
     const localRes = await submitRecallReview(
@@ -669,7 +669,7 @@ describe('Task A1 — FSRS Distributed Lock (withDistributedLock)', () => {
   })
 })
 
-describe('Task A2 — FSRS Partial Failure & Stale CardState Recovery', () => {
+describe('Task A2 - FSRS Partial Failure & Stale CardState Recovery', () => {
   it('reconciles stale CardState (revision N >= 1) before a new eventId submission, returns 409 on revision shift, and never calculates from outdated state', async () => {
     const h = createReliabilityTestHarness()
 
@@ -848,7 +848,7 @@ describe('Task A2 — FSRS Partial Failure & Stale CardState Recovery', () => {
   })
 })
 
-describe('Task A3 — Server-Authoritative Bookmark & Publication Eligibility', () => {
+describe('Task A3 - Server-Authoritative Bookmark & Publication Eligibility', () => {
   it('accepts bookmarked published questions (including early reviews before due time) and rejects unbookmarked, draft, retired, unpublished-exam, or unavailable-bookmark requests', async () => {
     const h = createReliabilityTestHarness({
       initialBookmarkedIds: ['q-pub-1', 'q-draft', 'q-retired', 'q-in-draft-exam'],
@@ -1108,7 +1108,7 @@ describe('Task A3 — Server-Authoritative Bookmark & Publication Eligibility', 
   })
 })
 
-describe('Task A4 — Cross-Account Review & Queue Isolation (expectedUserId)', () => {
+describe('Task A4 - Cross-Account Review & Queue Isolation (expectedUserId)', () => {
   const TEST_SECRET = 'task-a4-session-secret-at-least-32-characters-long-0123456789'
   const savedEnv = {
     STUDY_SESSION_SECRET: process.env.STUDY_SESSION_SECRET,
@@ -1392,7 +1392,7 @@ describe('Task A4 — Cross-Account Review & Queue Isolation (expectedUserId)', 
   })
 })
 
-describe('Task A — Measured Operation Counts (Notion & Redis)', () => {
+describe('Task A - Measured Operation Counts (Notion & Redis)', () => {
   const savedEnv = {
     UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,

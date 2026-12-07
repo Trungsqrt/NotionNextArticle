@@ -1,5 +1,5 @@
 /**
- * lib/study/repositories/index.ts — Study System repository bundle factory
+ * lib/study/repositories/index.ts - Study System repository bundle factory
  */
 
 import { getStudyNotionConfig, type StudyNotionConfig } from '../config'
