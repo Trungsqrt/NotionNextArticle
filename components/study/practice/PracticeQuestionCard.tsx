@@ -1,5 +1,6 @@
 'use client'
 
+import { useRef } from 'react'
 import type { StudyQuestionPrompt } from '../../../lib/study/types'
 import type {
   BookmarkSyncSnapshot,
@@ -8,6 +9,7 @@ import type {
 import type { PracticeCompletionSummary } from '../../../lib/study/practice-completion'
 import StudyRichText from '../StudyRichText'
 import { ZenPendingDot } from '../StudySkeletons'
+import { useQuestionScrollReset } from '../useQuestionScrollReset'
 import type { PracticeResultEntry } from './types'
 
 function FeedbackCheckIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -186,12 +188,16 @@ export default function PracticeQuestionCard({
   const isMulti = question.questionType === 'multi_select'
   const currentGraded = Boolean(graded)
   const hasSelection = selectedOptionIds.length > 0
+  const cardRef = useRef<HTMLElement>(null)
+
+  useQuestionScrollReset(cardRef, question.questionId)
 
   return (
     <article
+      ref={cardRef}
       aria-busy={isSwitching || undefined}
       className={[
-        'rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-6',
+        'rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5',
         'transition-opacity duration-150 ease-zen motion-reduce:transition-none animate-study-feedback',
         isSwitching ? 'opacity-60' : 'opacity-100',
       ].join(' ')}
@@ -265,6 +271,89 @@ export default function PracticeQuestionCard({
         </div>
       </div>
 
+      {/* ── Top Sticky Question Navigation (stays stable when feedback/explanations expand) ── */}
+      <div
+        role="group"
+        aria-label="Question navigation"
+        className="sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex flex-wrap items-center justify-between gap-2.5"
+      >
+        <button
+          type="button"
+          disabled={!canGoPrevious}
+          aria-keyshortcuts="ArrowLeft"
+          onClick={onPrevious}
+          className="px-3.5 py-1.5 rounded-zen text-[0.82rem] font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-ink-600 dark:text-sage-300 hover:border-matcha-500 hover:text-ink-700 dark:hover:text-sage-100 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
+        >
+          ← Previous
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!currentGraded && (
+            <button
+              type="button"
+              aria-busy={isChecking || undefined}
+              aria-keyshortcuts="Space"
+              disabled={!hasSelection || isAnyCheckInFlight || isFinishing || isSwitching}
+              onClick={() => onCheckAnswer(question.questionId)}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-zen text-[0.82rem] font-medium border border-matcha-500/70 text-matcha-700 dark:text-matcha-300 bg-matcha-50/75 dark:bg-matcha-900/25 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/45 disabled:opacity-45 transition-colors duration-150 motion-reduce:transition-none"
+            >
+              {isChecking && <ZenPendingDot />}
+              <span>
+                {isChecking ? (
+                  'Checking…'
+                ) : (
+                  <>
+                    Check Answer
+                    <span className="hidden sm:inline font-mono text-[0.7rem] opacity-70 ml-1.5">
+                      (Space)
+                    </span>
+                  </>
+                )}
+              </span>
+            </button>
+          )}
+          {showFinishPractice ? (
+            <button
+              type="button"
+              disabled={!canFinishPractice}
+              aria-busy={isFinishing || undefined}
+              aria-keyshortcuts="Enter"
+              onClick={onFinishPractice}
+              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-zen text-[0.82rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm disabled:opacity-55 transition-colors duration-150 motion-reduce:transition-none"
+            >
+              {isFinishing && <ZenPendingDot />}
+              <span>
+                {isFinishing ? (
+                  'Grading…'
+                ) : (
+                  <>
+                    Finish Practice
+                    <span className="hidden sm:inline font-mono text-[0.7rem] opacity-75 ml-1.5">
+                      (Enter)
+                    </span>
+                  </>
+                )}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!canGoNext}
+              aria-keyshortcuts="ArrowRight Enter"
+              onClick={onNext}
+              className="px-3.5 py-1.5 rounded-zen text-[0.82rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
+            >
+              Next →
+              {canGoNext && (
+                <span className="hidden sm:inline font-mono text-[0.7rem] opacity-75 ml-1.5">
+                  (Enter)
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* ── Question Prompt ── */}
       <StudyRichText
         text={question.questionText}
@@ -287,11 +376,17 @@ export default function PracticeQuestionCard({
 
           return (
             <button
-              key={opt.id}
+              key={`${question.questionId}:${opt.id}`}
               type="button"
               data-study-option="true"
               disabled={currentGraded || isChecking || isFinishing || isSwitching}
               aria-pressed={!currentGraded ? selected : undefined}
+              onPointerDown={(e) => {
+                e.currentTarget.dataset.studyFocusSource = 'pointer'
+              }}
+              onBlur={(e) => {
+                delete e.currentTarget.dataset.studyFocusSource
+              }}
               onClick={() => onToggleOption(question.questionId, opt.id, isMulti)}
               className={[
                 'w-full text-left rounded-zen px-4 py-3 border text-[0.9rem]',
@@ -433,85 +528,6 @@ export default function PracticeQuestionCard({
           </button>
         </div>
       )}
-
-      {/* ── Footer Navigation ── */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <button
-          type="button"
-          disabled={!canGoPrevious}
-          aria-keyshortcuts="ArrowLeft"
-          onClick={onPrevious}
-          className="px-3.5 py-2 rounded-zen text-[0.82rem] font-medium border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-ink-600 dark:text-sage-300 disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
-        >
-          ← Previous
-        </button>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!currentGraded && (
-            <button
-              type="button"
-              aria-busy={isChecking || undefined}
-              aria-keyshortcuts="Space"
-              disabled={!hasSelection || isAnyCheckInFlight || isFinishing || isSwitching}
-              onClick={() => onCheckAnswer(question.questionId)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.82rem] font-medium border border-matcha-500/70 text-matcha-700 dark:text-matcha-300 bg-matcha-50/75 dark:bg-matcha-900/25 hover:bg-matcha-100/80 dark:hover:bg-matcha-900/45 disabled:opacity-45 transition-colors duration-150 motion-reduce:transition-none"
-            >
-              {isChecking && <ZenPendingDot />}
-              <span>
-                {isChecking ? (
-                  'Checking…'
-                ) : (
-                  <>
-                    Check Answer
-                    <span className="hidden sm:inline font-mono text-[0.7rem] opacity-70 ml-1.5">
-                      (Space)
-                    </span>
-                  </>
-                )}
-              </span>
-            </button>
-          )}
-          {showFinishPractice ? (
-            <button
-              type="button"
-              disabled={!canFinishPractice}
-              aria-busy={isFinishing || undefined}
-              aria-keyshortcuts="Enter"
-              onClick={onFinishPractice}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white shadow-zen-sm disabled:opacity-55 transition-colors duration-150 motion-reduce:transition-none"
-            >
-              {isFinishing && <ZenPendingDot />}
-              <span>
-                {isFinishing ? (
-                  'Grading…'
-                ) : (
-                  <>
-                    Finish Practice
-                    <span className="hidden sm:inline font-mono text-[0.72rem] opacity-75 ml-1.5">
-                      (Enter)
-                    </span>
-                  </>
-                )}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!canGoNext}
-              aria-keyshortcuts="ArrowRight Enter"
-              onClick={onNext}
-              className="px-4 py-2 rounded-zen text-[0.82rem] font-medium bg-matcha-500 hover:bg-matcha-600 dark:bg-matcha-600 dark:hover:bg-matcha-500 text-white disabled:opacity-40 transition-colors duration-150 motion-reduce:transition-none"
-            >
-              Next →
-              {canGoNext && (
-                <span className="hidden sm:inline font-mono text-[0.7rem] opacity-75 ml-1.5">
-                  (Enter)
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-      </div>
     </article>
   )
 }

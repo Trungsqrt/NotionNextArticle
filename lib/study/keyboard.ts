@@ -34,6 +34,8 @@ const INTERACTIVE_SELECTOR =
   'button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"]'
 
 const STUDY_OPTION_SELECTOR = '[data-study-option="true"]'
+const STUDY_OPTION_POINTER_ATTR = 'data-study-focus-source'
+const STUDY_OPTION_POINTER_VALUE = 'pointer'
 
 const ARROW_CONTROL_SELECTOR =
   '[role="radiogroup"], [role="tablist"], [role="slider"], [role="menu"], [role="listbox"]'
@@ -97,6 +99,18 @@ export function isInsideDialog(target: unknown): boolean {
   return hasOpenModalDialog()
 }
 
+export function isStudyOptionTarget(target: unknown): boolean {
+  if (!isElementLike(target)) return false
+  return Boolean(closestSafe(target, STUDY_OPTION_SELECTOR))
+}
+
+export function isPointerFocusedStudyOption(target: unknown): boolean {
+  if (!isElementLike(target)) return false
+  const optionEl = closestSafe(target, STUDY_OPTION_SELECTOR)
+  if (!optionEl) return false
+  return optionEl.getAttribute?.(STUDY_OPTION_POINTER_ATTR) === STUDY_OPTION_POINTER_VALUE
+}
+
 /**
  * Returns true if the focused target should handle this key natively rather than
  * triggering a page-level Study Room shortcut.
@@ -113,10 +127,21 @@ export function shouldYieldToFocusedControl(target: unknown, key: string): boole
       return true
     }
 
-    // Allow Smart Enter on focused answer option buttons so Enter triggers
-    // Check Answer / Next / Finish Practice instead of toggling the option,
-    // while keeping Space available for native keyboard option selection.
+    // Allow Smart Enter on focused answer option buttons so Enter advances
+    // instead of toggling the option, while preserving native Space activation
+    // when the option is intentionally focused via keyboard (Tab).
     if (key === 'Enter' && matchesSafe(interactive, STUDY_OPTION_SELECTOR)) {
+      return false
+    }
+
+    // For answer options focused via pointer click (not keyboard Tab), allow
+    // Practice Mode's Space shortcut to trigger Check Answer even when the
+    // browser elevates :focus-visible upon keydown.
+    if (
+      key === ' ' &&
+      matchesSafe(interactive, STUDY_OPTION_SELECTOR) &&
+      interactive.getAttribute?.(STUDY_OPTION_POINTER_ATTR) === STUDY_OPTION_POINTER_VALUE
+    ) {
       return false
     }
 
@@ -150,4 +175,122 @@ export function shouldIgnoreStudyShortcut(event: KeyboardEventLike): boolean {
   if (isInsideDialog(event.target)) return true
   if (shouldYieldToFocusedControl(event.target, event.key)) return true
   return false
+}
+
+export interface StudyKeyEventLike extends KeyboardEventLike {
+  preventDefault: () => void
+}
+
+export interface PracticeKeyDownParams {
+  currentQuestionId: string | null
+  currentGraded: boolean
+  hasCurrentSelection: boolean
+  isChecking: boolean
+  isFinishing: boolean
+  canGoPrevious: boolean
+  canGoNext: boolean
+  showFinishPractice: boolean
+  canFinishPractice: boolean
+  onPrevious: () => void
+  onNext: () => void
+  onCheckAnswer: (questionId: string) => void
+  onFinishPractice: () => void
+}
+
+/**
+ * Pure keydown dispatcher for Practice Mode shortcuts:
+ * - ArrowLeft / ArrowRight: Previous / Next question
+ * - Enter (Smart Enter): Next question (whether unanswered, answered-unchecked, or
+ *   checked), or Finish Practice on the final question of the All view
+ * - Space: Optional Check Answer when an unchecked selection is present
+ */
+export function handlePracticeKeyDown(
+  e: StudyKeyEventLike,
+  params: PracticeKeyDownParams
+): void {
+  if (!params.currentQuestionId) return
+  if (shouldIgnoreStudyShortcut(e)) return
+  if (params.isFinishing) return
+
+  if (e.key === 'ArrowLeft') {
+    if (!params.canGoPrevious) return
+    e.preventDefault()
+    params.onPrevious()
+    return
+  }
+
+  if (e.key === 'ArrowRight') {
+    if (!params.canGoNext) return
+    e.preventDefault()
+    params.onNext()
+    return
+  }
+
+  if (e.key === 'Enter') {
+    if (params.canGoNext) {
+      e.preventDefault()
+      params.onNext()
+    } else if (params.showFinishPractice && params.canFinishPractice && !params.isChecking) {
+      e.preventDefault()
+      params.onFinishPractice()
+    } else if (isStudyOptionTarget(e.target)) {
+      // Prevent Enter from accidentally re-toggling a focused answer option on a terminal item
+      e.preventDefault()
+    }
+    return
+  }
+
+  if (e.key === ' ') {
+    if (!params.currentGraded && params.hasCurrentSelection && !params.isChecking) {
+      e.preventDefault()
+      params.onCheckAnswer(params.currentQuestionId)
+    } else if (isPointerFocusedStudyOption(e.target)) {
+      // Prevent native Space button click after pointer selection when Check Answer is inactive
+      e.preventDefault()
+    }
+  }
+}
+
+export interface MockExamKeyDownParams {
+  canGoPrevious: boolean
+  canGoNext: boolean
+  onPrevious: () => void
+  onNext: () => void
+}
+
+/**
+ * Pure keydown dispatcher for active Mock Exam navigation:
+ * ArrowLeft = Previous, ArrowRight / Enter = Next.
+ * Deliberately never submits the exam automatically and prevents Enter from
+ * re-toggling a focused answer option on the final question.
+ */
+export function handleMockExamKeyDown(
+  e: StudyKeyEventLike,
+  params: MockExamKeyDownParams
+): void {
+  if (shouldIgnoreStudyShortcut(e)) return
+
+  if (e.key === 'ArrowLeft') {
+    if (!params.canGoPrevious) return
+    e.preventDefault()
+    params.onPrevious()
+    return
+  }
+
+  if (e.key === 'ArrowRight') {
+    if (!params.canGoNext) return
+    e.preventDefault()
+    params.onNext()
+    return
+  }
+
+  if (e.key === 'Enter') {
+    if (params.canGoNext) {
+      e.preventDefault()
+      params.onNext()
+    } else if (isStudyOptionTarget(e.target)) {
+      // Do not toggle the selected answer or auto-submit on the final question
+      e.preventDefault()
+    }
+  }
 }
