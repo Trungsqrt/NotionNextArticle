@@ -10,6 +10,16 @@ import type { PracticeCompletionSummary } from '../../../lib/study/practice-comp
 import StudyRichText from '../StudyRichText'
 import { ZenPendingDot } from '../StudySkeletons'
 import { useQuestionScrollReset } from '../useQuestionScrollReset'
+import {
+  MOBILE_NAV_BTN_CHECK,
+  MOBILE_NAV_BTN_PRIMARY,
+  MOBILE_NAV_BTN_SECONDARY,
+  NavCheckIcon,
+  NavFinishIcon,
+  NavNextIcon,
+  NavPrevIcon,
+  StudyMobileNavBar,
+} from '../StudyMobileNavBar'
 import type { PracticeResultEntry } from './types'
 
 function FeedbackCheckIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -193,15 +203,16 @@ export default function PracticeQuestionCard({
   useQuestionScrollReset(cardRef, question.questionId)
 
   return (
-    <article
-      ref={cardRef}
-      aria-busy={isSwitching || undefined}
-      className={[
-        'rounded-card p-6 sm:p-8 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5',
-        'transition-opacity duration-150 ease-zen motion-reduce:transition-none animate-study-feedback',
-        isSwitching ? 'opacity-60' : 'opacity-100',
-      ].join(' ')}
-    >
+    <>
+      <article
+        ref={cardRef}
+        aria-busy={isSwitching || undefined}
+        className={[
+          'rounded-card p-6 sm:p-8 mb-20 sm:mb-0 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5',
+          'transition-opacity duration-150 ease-zen motion-reduce:transition-none animate-study-feedback',
+          isSwitching ? 'opacity-60' : 'opacity-100',
+        ].join(' ')}
+      >
       {/* ── Question Metadata & Bookmark Control ── */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-400 dark:text-sage-500">
         <div className="flex items-center gap-2">
@@ -271,11 +282,11 @@ export default function PracticeQuestionCard({
         </div>
       </div>
 
-      {/* ── Top Sticky Question Navigation (stays stable when feedback/explanations expand) ── */}
+      {/* ── Top Sticky Question Navigation (desktop; mobile uses fixed centered bottom bar) ── */}
       <div
         role="group"
         aria-label="Question navigation"
-        className="sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex flex-wrap items-center justify-between gap-2.5"
+        className="hidden sm:flex sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex-wrap items-center justify-between gap-2.5"
       >
         <button
           type="button"
@@ -528,6 +539,60 @@ export default function PracticeQuestionCard({
           </button>
         </div>
       )}
-    </article>
+      </article>
+
+      {/* ── Mobile Fixed Centered Icon Navigation ── */}
+      <StudyMobileNavBar ariaLabel="Mobile question navigation">
+        <button
+          type="button"
+          disabled={!canGoPrevious}
+          aria-label="Previous question"
+          title="Previous"
+          onClick={onPrevious}
+          className={MOBILE_NAV_BTN_SECONDARY}
+        >
+          <NavPrevIcon />
+        </button>
+
+        {!currentGraded && (
+          <button
+            type="button"
+            aria-label={isChecking ? 'Checking answer' : 'Check answer'}
+            aria-busy={isChecking || undefined}
+            title="Check Answer"
+            disabled={!hasSelection || isAnyCheckInFlight || isFinishing || isSwitching}
+            onClick={() => onCheckAnswer(question.questionId)}
+            className={MOBILE_NAV_BTN_CHECK}
+          >
+            {isChecking ? <ZenPendingDot /> : <NavCheckIcon />}
+          </button>
+        )}
+
+        {showFinishPractice ? (
+          <button
+            type="button"
+            disabled={!canFinishPractice}
+            aria-label={isFinishing ? 'Grading practice' : 'Finish practice'}
+            aria-busy={isFinishing || undefined}
+            title="Finish Practice"
+            onClick={onFinishPractice}
+            className={MOBILE_NAV_BTN_PRIMARY}
+          >
+            {isFinishing ? <ZenPendingDot /> : <NavFinishIcon />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!canGoNext}
+            aria-label="Next question"
+            title="Next"
+            onClick={onNext}
+            className={MOBILE_NAV_BTN_PRIMARY}
+          >
+            <NavNextIcon />
+          </button>
+        )}
+      </StudyMobileNavBar>
+    </>
   )
 }

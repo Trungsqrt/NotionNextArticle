@@ -8,6 +8,12 @@ import { getOptionDisplayLabel } from '../../../lib/study/exam-shuffle'
 import StudyRichText from '../StudyRichText'
 import { ZenPendingDot } from '../StudySkeletons'
 import { useQuestionScrollReset } from '../useQuestionScrollReset'
+import {
+  MOBILE_NAV_BTN_SECONDARY,
+  NavNextIcon,
+  NavPrevIcon,
+  StudyMobileNavBar,
+} from '../StudyMobileNavBar'
 
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, seconds)
@@ -85,7 +91,7 @@ export function ExamActiveView({
   useQuestionScrollReset(cardRef, currentQuestion.questionId)
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-study-feedback">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 pb-24 sm:py-8 space-y-6 animate-study-feedback">
       {/* ── Exam Top Bar ── */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-rice-paper-400/70 dark:border-tea-slate-50/50">
         <div>
@@ -225,11 +231,11 @@ export function ExamActiveView({
             </button>
           </div>
 
-          {/* ── Top Sticky Question Navigation ── */}
+          {/* ── Top Sticky Question Navigation (desktop; mobile uses fixed centered bottom bar) ── */}
           <div
             role="group"
             aria-label="Question navigation"
-            className="sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex items-center justify-between gap-2.5"
+            className="hidden sm:flex sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
           >
             <button
               type="button"
@@ -343,6 +349,30 @@ export function ExamActiveView({
           </div>
         </aside>
       </div>
+
+      {/* ── Mobile Fixed Centered Icon Navigation ── */}
+      <StudyMobileNavBar ariaLabel="Mobile question navigation">
+        <button
+          type="button"
+          disabled={!canGoPrevious}
+          aria-label="Previous question"
+          title="Previous"
+          onClick={onPrevious}
+          className={MOBILE_NAV_BTN_SECONDARY}
+        >
+          <NavPrevIcon />
+        </button>
+        <button
+          type="button"
+          disabled={!canGoNext}
+          aria-label="Next question"
+          title="Next"
+          onClick={onNext}
+          className={MOBILE_NAV_BTN_SECONDARY}
+        >
+          <NavNextIcon />
+        </button>
+      </StudyMobileNavBar>
     </div>
   )
 }

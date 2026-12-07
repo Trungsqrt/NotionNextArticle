@@ -21,6 +21,12 @@ import StudyRichText from './StudyRichText'
 import { StudyLink } from './StudyNavigationContext'
 import { ZenPendingDot } from './StudySkeletons'
 import { useQuestionScrollReset } from './useQuestionScrollReset'
+import {
+  MOBILE_NAV_BTN_SECONDARY,
+  NavNextIcon,
+  NavPrevIcon,
+  StudyMobileNavBar,
+} from './StudyMobileNavBar'
 
 function CheckIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
   return (
@@ -378,7 +384,7 @@ export default function ResultReviewSection({
         <article
           ref={reviewCardRef}
           key={currentItem.questionId}
-          className="rounded-card p-5 sm:p-7 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5 animate-study-feedback"
+          className="rounded-card p-5 sm:p-7 mb-20 sm:mb-0 bg-rice-paper-50/95 dark:bg-tea-slate-200/70 border border-rice-paper-400/75 dark:border-tea-slate-50/50 shadow-zen-sm space-y-5 animate-study-feedback"
         >
           {/* Card Header: Position, Original Q#, Topic, Verdict, Bookmark Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -435,11 +441,11 @@ export default function ResultReviewSection({
             </div>
           </div>
 
-          {/* ── Top Sticky Review Navigation ── */}
+          {/* ── Top Sticky Review Navigation (desktop; mobile uses fixed centered bottom bar) ── */}
           <div
             role="group"
             aria-label="Review question navigation"
-            className="sticky top-14 z-20 -mx-5 sm:-mx-7 px-5 sm:px-7 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex items-center justify-between gap-2.5"
+            className="hidden sm:flex sticky top-14 z-20 -mx-5 sm:-mx-7 px-5 sm:px-7 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
           >
             <button
               type="button"
@@ -572,6 +578,37 @@ export default function ResultReviewSection({
             </div>
           )}
         </article>
+      )}
+
+      {/* ── Mobile Fixed Centered Icon Navigation ── */}
+      {currentItem && (
+        <StudyMobileNavBar ariaLabel="Mobile review question navigation">
+          <button
+            type="button"
+            disabled={!canGoPrevious}
+            aria-label="Previous reviewed question"
+            title="Previous"
+            onClick={() => onChangeIndex(safeIndex - 1)}
+            className={MOBILE_NAV_BTN_SECONDARY}
+          >
+            <NavPrevIcon />
+          </button>
+
+          <span className="min-w-[3rem] text-center font-mono text-xs tabular-nums text-ink-500 dark:text-sage-400">
+            {safeIndex + 1}/{filteredItems.length}
+          </span>
+
+          <button
+            type="button"
+            disabled={!canGoNext}
+            aria-label="Next reviewed question"
+            title="Next"
+            onClick={() => onChangeIndex(safeIndex + 1)}
+            className={MOBILE_NAV_BTN_SECONDARY}
+          >
+            <NavNextIcon />
+          </button>
+        </StudyMobileNavBar>
       )}
     </section>
   )

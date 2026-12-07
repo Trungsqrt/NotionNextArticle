@@ -498,4 +498,18 @@ test('Top sticky navigation sits above question content without duplication acro
   // Mock Exam option buttons must carry data-study-option="true" for Smart Enter
   const examSrc = readFileSync(path.join(root, 'components/study/exam/ExamActiveView.tsx'), 'utf8')
   assert.ok(examSrc.includes('data-study-option="true"'))
+
+  // Mobile fixed bottom navigation uses centered compact 48x48px icon buttons with safe-area padding
+  const mobileBarSrc = readFileSync(path.join(root, 'components/study/StudyMobileNavBar.tsx'), 'utf8')
+  assert.ok(mobileBarSrc.includes('flex items-center justify-center gap-3'))
+  assert.ok(mobileBarSrc.includes('w-12 h-12'))
+  assert.ok(mobileBarSrc.includes('w-5 h-5'))
+  assert.ok(mobileBarSrc.includes('fixed inset-x-0 bottom-0'))
+  assert.ok(mobileBarSrc.includes('env(safe-area-inset-bottom)'))
+
+  for (const view of views) {
+    const src = readFileSync(view.file, 'utf8')
+    assert.ok(src.includes('<StudyMobileNavBar'), `${view.file} should use StudyMobileNavBar on mobile`)
+    assert.ok(src.includes('hidden sm:flex'), `${view.file} should keep desktop top nav on sm:+`)
+  }
 })
