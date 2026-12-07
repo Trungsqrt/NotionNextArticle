@@ -1,5 +1,5 @@
 /**
- * lib/study/importer/import-exams.ts — Resumable, idempotent HTML exam importer
+ * lib/study/importer/import-exams.ts - Resumable, idempotent HTML exam importer
  * ─────────────────────────────────────────────────────────────────────────────
  * Discovers all HTML exam files in a local source directory, parses embedded
  * quizData safely (no JS eval), validates all local image references, supports
@@ -551,9 +551,9 @@ export async function runStudyExamImport(options: {
   if (!report.canProceedToImport) {
     throw new Error(
       `Import aborted: dry-run checks found ${report.missingImageFiles.length} missing images, ` +
-        `${report.oversizedImageFiles.length} oversized images (>${(maxFileBytes / (1024 * 1024)).toFixed(1)} MB), ` +
-        `${report.invalidImageReferences.length} invalid image references, and ${report.validationErrors.length} validation errors. ` +
-        `Fix all issues before importing.`
+      `${report.oversizedImageFiles.length} oversized images (>${(maxFileBytes / (1024 * 1024)).toFixed(1)} MB), ` +
+      `${report.invalidImageReferences.length} invalid image references, and ${report.validationErrors.length} validation errors. ` +
+      `Fix all issues before importing.`
     )
   }
 
@@ -637,7 +637,7 @@ export async function runStudyExamImport(options: {
         }
 
         if (remotePageDeleted) {
-          // Remote page was deleted/archived — invalidate local checkpoint for this question and its images
+          // Remote page was deleted/archived - invalidate local checkpoint for this question and its images
           delete state.completedQuestions[q.questionId]
           for (const img of item.images) {
             delete state.uploadedImagesByKey[img.checkpointKey]

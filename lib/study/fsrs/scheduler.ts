@@ -1,5 +1,5 @@
 /**
- * lib/study/fsrs/scheduler.ts — Pure FSRS-6 scheduling engine via `ts-fsrs`
+ * lib/study/fsrs/scheduler.ts - Pure FSRS-6 scheduling engine via `ts-fsrs`
  * ─────────────────────────────────────────────────────────────────────────
  * Wraps the maintained `ts-fsrs@6.0.0` `DefaultScheduler({ version: 'FSRS-6',
  * desiredRetention: 0.9 })` API. Kept strictly separate from UI and Notion

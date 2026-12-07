@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * MermaidDiagram.tsx — Wabi-Sabi / Zen Minimalist Mermaid Diagram Renderer
+ * MermaidDiagram.tsx - Wabi-Sabi / Zen Minimalist Mermaid Diagram Renderer
  * ────────────────────────────────────────────────────────────────────────
  * Provides global default styling for all Mermaid diagrams across the project.
  * Automatically synchronizes with Dark / Light theme without requiring manual %%{init}%%.
@@ -187,9 +187,8 @@ export default function MermaidDiagram({ code, isDark, className = '' }: Mermaid
   return (
     <div
       ref={containerRef}
-      className={`mermaid-diagram-container my-6 flex justify-center items-center p-6 sm:p-8 rounded-xl border overflow-x-auto shadow-zen-sm transition-colors duration-300 ${
-        isDark ? 'bg-[#1c1b18] border-[#332f28] text-[#d9d0c1]' : 'bg-[#f8f5ee] border-[#d9d2c5] text-[#33302a]'
-      } ${className}`}
+      className={`mermaid-diagram-container my-6 flex justify-center items-center p-6 sm:p-8 rounded-xl border overflow-x-auto shadow-zen-sm transition-colors duration-300 ${isDark ? 'bg-[#1c1b18] border-[#332f28] text-[#d9d0c1]' : 'bg-[#f8f5ee] border-[#d9d2c5] text-[#33302a]'
+        } ${className}`}
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   )

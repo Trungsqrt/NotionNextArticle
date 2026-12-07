@@ -1,5 +1,5 @@
 /**
- * lib/contact-i18n.ts — Bilingual (EN / VI) copy & validation helpers
+ * lib/contact-i18n.ts - Bilingual (EN / VI) copy & validation helpers
  * ────────────────────────────────────────────────────────────────────
  * Follows the existing lib/locales.ts convention without introducing any
  * external i18n dependency. Safe for both Server and Client Components.
@@ -162,7 +162,7 @@ const CONTACT_COPY: Record<SupportedLocale, ContactCopy> = {
       'Privacy note: Your message is transmitted over HTTPS via Formspree and forwarded directly to the author. No account is required, and messages are not stored in this website’s database.',
     submit: 'Send Message',
     submitting: 'Sending…',
-    successTitle: 'Message sent — thank you',
+    successTitle: 'Message sent - thank you',
     successBody:
       'Your note has been delivered. Thank you for taking the time to reach out and help improve ServiceNow Knowledge Hub.',
     sendAnother: 'Send another message',
@@ -182,7 +182,7 @@ const CONTACT_COPY: Record<SupportedLocale, ContactCopy> = {
       formUnavailable:
         'The contact form is not configured yet and cannot send messages right now.',
       submitFailed:
-        'We could not send your message right now. Your input has been preserved — please try again in a moment.',
+        'We could not send your message right now. Your input has been preserved - please try again in a moment.',
       rateLimited:
         'Too many submissions in a short time. Please wait a moment and try again.',
       networkError:
@@ -250,7 +250,7 @@ const CONTACT_COPY: Record<SupportedLocale, ContactCopy> = {
       'Lưu ý quyền riêng tư: Nội dung của bạn được gửi qua HTTPS thông qua Formspree và chuyển thẳng đến tác giả. Không cần đăng nhập và tin nhắn không được lưu trong cơ sở dữ liệu của website này.',
     submit: 'Gửi tin nhắn',
     submitting: 'Đang gửi…',
-    successTitle: 'Đã gửi tin nhắn — cảm ơn bạn',
+    successTitle: 'Đã gửi tin nhắn - cảm ơn bạn',
     successBody:
       'Phản hồi của bạn đã được chuyển đi. Cảm ơn bạn đã dành thời gian đóng góp để giúp ServiceNow Knowledge Hub ngày càng tốt hơn.',
     sendAnother: 'Gửi tin nhắn khác',
@@ -270,7 +270,7 @@ const CONTACT_COPY: Record<SupportedLocale, ContactCopy> = {
       formUnavailable:
         'Biểu mẫu liên hệ chưa được cấu hình nên hiện chưa thể gửi tin nhắn.',
       submitFailed:
-        'Không thể gửi tin nhắn vào lúc này. Nội dung bạn đã nhập vẫn được giữ nguyên — vui lòng thử lại sau ít phút.',
+        'Không thể gửi tin nhắn vào lúc này. Nội dung bạn đã nhập vẫn được giữ nguyên - vui lòng thử lại sau ít phút.',
       rateLimited:
         'Bạn đã gửi quá nhiều yêu cầu trong thời gian ngắn. Vui lòng đợi một lát rồi thử lại.',
       networkError:

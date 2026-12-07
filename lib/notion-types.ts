@@ -1,5 +1,5 @@
 /**
- * lib/notion-types.ts — Pure domain types for the Public Knowledge Hub
+ * lib/notion-types.ts - Pure domain types for the Public Knowledge Hub
  * ─────────────────────────────────────────────────────────────────────
  * Type-only module (zero runtime imports). Safe to import via `import type`
  * from both Server Components and `'use client'` components without pulling
@@ -36,17 +36,17 @@ export interface NotionSliderImage {
 export type NotionRenderBlock = (
   | BlockObjectResponse
   | {
-      id: string
-      type: 'custom_slider'
-      has_children?: boolean
-      images: NotionSliderImage[]
-    }
+    id: string
+    type: 'custom_slider'
+    has_children?: boolean
+    images: NotionSliderImage[]
+  }
   | {
-      id: string
-      type: string
-      has_children?: boolean
-      [key: string]: unknown
-    }
+    id: string
+    type: string
+    has_children?: boolean
+    [key: string]: unknown
+  }
 ) & {
   children?: NotionRenderBlock[]
   database_rows?: PageObjectResponse[]

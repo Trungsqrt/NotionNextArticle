@@ -88,7 +88,7 @@ export async function generateMetadata({ params }: ArticlePageProps): Promise<Me
     const pageTitle = page.title || 'Lesson'
     const pageDesc =
       page.summary ||
-      `Deep dive into ${pageTitle} — curated ServiceNow architecture guides and notes by ${AUTHOR_NAME}.`
+      `Deep dive into ${pageTitle} - curated ServiceNow architecture guides and notes by ${AUTHOR_NAME}.`
     const coverUrl = page.cover || `${SITE_URL}/icon.svg`
 
     const ogImages = coverUrl

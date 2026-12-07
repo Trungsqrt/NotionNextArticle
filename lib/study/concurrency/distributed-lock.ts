@@ -1,5 +1,5 @@
 /**
- * lib/study/concurrency/distributed-lock.ts — Reusable lease-renewing distributed lock
+ * lib/study/concurrency/distributed-lock.ts - Reusable lease-renewing distributed lock
  * ────────────────────────────────────────────────────────────────────────────────────
  * Combines:
  *   1. An in-process per-key async mutex (serializes concurrent requests on the same instance
@@ -179,7 +179,7 @@ export async function withDistributedLock<T>(
         key: lockKey,
         distributed: false,
         isValid: () => true,
-        assertValid: () => {},
+        assertValid: () => { },
       })
     }
 
@@ -256,7 +256,7 @@ export async function withDistributedLock<T>(
       void renewOnce()
     }, renewIntervalMs)
     if (typeof (renewTimer as { unref?: () => void }).unref === 'function') {
-      ;(renewTimer as { unref: () => void }).unref()
+      ; (renewTimer as { unref: () => void }).unref()
     }
 
     const lease: DistributedLockLease = {

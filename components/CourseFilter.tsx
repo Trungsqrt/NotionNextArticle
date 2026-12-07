@@ -1,9 +1,9 @@
 'use client'
 
 /**
- * CourseFilter.tsx — Editorial Knowledge Archive Filter Controls
+ * CourseFilter.tsx - Editorial Knowledge Archive Filter Controls
  * ──────────────────────────────────────────────────────────────
- * Fully custom div/ul/li dropdowns — no native <select>.
+ * Fully custom div/ul/li dropdowns - no native <select>.
  * Single shared click-outside handler via container refs.
  */
 
@@ -110,7 +110,7 @@ export default function CourseFilter({
 
   return (
     <>
-      {/* ── Filter bar — no overflow-hidden so menus float freely ─────────── */}
+      {/* ── Filter bar - no overflow-hidden so menus float freely ─────────── */}
       <div className="flex flex-wrap gap-3 mb-8 items-center">
         {/* ── Category dropdown ─────────────────────────────────────────── */}
         <div className="relative w-full sm:w-auto" ref={categoryRef}>

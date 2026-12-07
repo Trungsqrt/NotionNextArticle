@@ -1,5 +1,5 @@
 /**
- * lib/notion/images.ts — On-demand Notion signed image URL recovery
+ * lib/notion/images.ts - On-demand Notion signed image URL recovery
  * ─────────────────────────────────────────────────────────────────
  * Refreshes expiring Notion-hosted S3 URLs for image blocks and page covers
  * using 5-minute TTL caching, single-flight request deduplication, expiry

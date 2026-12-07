@@ -1,5 +1,5 @@
 /**
- * lib/notion-image-recovery.ts — Client-side Notion image URL recovery helper
+ * lib/notion-image-recovery.ts - Client-side Notion image URL recovery helper
  * ───────────────────────────────────────────────────────────────────────────
  * Deduplicates concurrent refresh requests for the same Notion block or cover
  * page and caches freshly fetched signed URLs with expiry-aware TTL and

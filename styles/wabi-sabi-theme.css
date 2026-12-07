@@ -15,7 +15,7 @@
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 1. DESIGN TOKENS — CSS Custom Properties
+   § 1. DESIGN TOKENS - CSS Custom Properties
    ─────────────────────────────────────────────────────────────────────────── */
 
 :root {
@@ -43,7 +43,7 @@
   --ws-text-muted:        #A8A49D;
   --ws-text-accent:       #4A6741;
 
-  /* Accent — Matcha */
+  /* Accent - Matcha */
   --ws-matcha-primary:    #7A8B69;
   --ws-matcha-light:      #8E9B7B;
   --ws-matcha-muted:      #AFC9A3;
@@ -77,7 +77,7 @@
   --ws-shadow-lg:   0 8px 24px rgba(44, 42, 41, 0.10), 0 4px 8px rgba(44, 42, 41, 0.05);
 }
 
-/* Dark Mode token overrides — "Moss & Ink" */
+/* Dark Mode token overrides - "Moss & Ink" */
 .dark {
   --ws-bg-primary:        #1C1D1A;
   --ws-bg-secondary:      #242520;
@@ -135,7 +135,7 @@
   background-color: var(--ws-bg-primary) !important;
 }
 
-/* Content column — generous reading width */
+/* Content column - generous reading width */
 .notion-page-content {
   max-width: 72ch !important;
   margin-inline: auto !important;
@@ -168,7 +168,7 @@
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 3. TYPOGRAPHY — Headings & Body Text
+   § 3. TYPOGRAPHY - Headings & Body Text
    ─────────────────────────────────────────────────────────────────────────── */
 
 /* ── Page Title */
@@ -324,7 +324,7 @@ h6 code,
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 4. LISTS — Bulleted & Numbered
+   § 4. LISTS - Bulleted & Numbered
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-bulleted-list,
@@ -368,7 +368,7 @@ h6 code,
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 5. TOGGLE BLOCKS — Zen Accordion
+   § 5. TOGGLE BLOCKS - Zen Accordion
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-toggle {
@@ -444,7 +444,7 @@ h6 code,
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 5.5. BLOCKQUOTES & NOTION QUOTES — Japanese Literary Inscription
+   § 5.5. BLOCKQUOTES & NOTION QUOTES - Japanese Literary Inscription
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-quote,
@@ -488,7 +488,7 @@ blockquote:hover {
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 6. CALLOUT BLOCKS — Japanese Note Cards
+   § 6. CALLOUT BLOCKS - Japanese Note Cards
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-callout {
@@ -525,7 +525,7 @@ blockquote:hover {
   flex-shrink: 0 !important;
 }
 
-/* Callout variant by emoji — color left border accordingly */
+/* Callout variant by emoji - color left border accordingly */
 /* (Users can choose emoji; we use broad rules for common icons) */
 
 .dark .notion-callout {
@@ -539,7 +539,7 @@ blockquote:hover {
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 7. CODE BLOCKS — Serene Terminal
+   § 7. CODE BLOCKS - Serene Terminal
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-code {
@@ -601,7 +601,7 @@ blockquote:hover {
   background-color: rgba(122, 139, 105, 0.25) !important;
 }
 
-/* Prism syntax color overrides — muted matcha palette */
+/* Prism syntax color overrides - muted matcha palette */
 .token.comment,
 .token.prolog,
 .token.doctype,
@@ -660,7 +660,7 @@ blockquote:hover {
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 8. QUOTE BLOCKS — Zen Haiku Pull Quotes
+   § 8. QUOTE BLOCKS - Zen Haiku Pull Quotes
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-quote {
@@ -713,7 +713,7 @@ blockquote:hover {
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 10. COLOR BACKGROUND BLOCKS — Muted Organic Washes
+   § 10. COLOR BACKGROUND BLOCKS - Muted Organic Washes
    ─────────────────────────────────────────────────────────────────────────── */
 
 /* Remap all Notion colour backgrounds to soft, muted washes */
@@ -734,7 +734,7 @@ blockquote:hover {
   margin-bottom: 0.5rem !important;
 }
 
-/* Text color overrides — more muted */
+/* Text color overrides - more muted */
 .notion-yellow { color: #8A7A40 !important; }
 .dark .notion-yellow { color: #C9B87A !important; }
 
@@ -761,7 +761,7 @@ blockquote:hover {
 
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 11. GALLERY GRID & COLLECTION CARDS — Minimalist Bento Cards
+   § 11. GALLERY GRID & COLLECTION CARDS - Minimalist Bento Cards
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-gallery-grid {
@@ -1013,7 +1013,7 @@ blockquote:hover {
 
 /* ───────────────────────────────────────────────────────────────────────────
    § 17. SUBTLE PAGE ASYMMETRY (Wabi-Sabi touch)
-       — very faint paper texture via radial gradient
+       - very faint paper texture via radial gradient
    ─────────────────────────────────────────────────────────────────────────── */
 
 .notion-page::after {
@@ -1072,7 +1072,7 @@ blockquote:hover {
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
-   § 19. MERMAID DIAGRAMS — Zen & Wabi-Sabi Styling
+   § 19. MERMAID DIAGRAMS - Zen & Wabi-Sabi Styling
    ─────────────────────────────────────────────────────────────────────────── */
 
 .mermaid-diagram-container {

@@ -1,5 +1,5 @@
 /**
- * lib/study/auth/session.ts — Session issuance, validation & revocation
+ * lib/study/auth/session.ts - Session issuance, validation & revocation
  * ─────────────────────────────────────────────────────────────────────
  * Coordinates cryptographic session tokens with live StudyUserRepository
  * checks (status === 'active' and credentialVersion match) so revoked users
@@ -145,16 +145,16 @@ export async function authenticateWithAccessKey(
 export type ValidateSessionResult =
   | { ok: true; user: SafeStudyUser; payload: StudySessionPayload }
   | {
-      ok: false
-      reason:
-        | 'missing'
-        | 'malformed'
-        | 'invalid_signature'
-        | 'expired'
-        | 'user_not_found'
-        | 'revoked'
-        | 'credential_rotated'
-    }
+    ok: false
+    reason:
+    | 'missing'
+    | 'malformed'
+    | 'invalid_signature'
+    | 'expired'
+    | 'user_not_found'
+    | 'revoked'
+    | 'credential_rotated'
+  }
 
 /**
  * Validates a session token cryptographically AND against live Study Users

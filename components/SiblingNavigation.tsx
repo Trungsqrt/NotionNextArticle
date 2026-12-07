@@ -7,7 +7,7 @@ export interface SiblingNavigationProps {
 }
 
 /**
- * SiblingNavigation.tsx — Wabi-Sabi Previous / Next Article Navigation
+ * SiblingNavigation.tsx - Wabi-Sabi Previous / Next Article Navigation
  * ──────────────────────────────────────────────────────────────────
  * Renders understated navigation cards at the bottom of dynamic article pages
  * for lessons/articles belonging to the same parent module or course.

@@ -1,5 +1,5 @@
 /**
- * lib/notion/properties.ts — Pure Notion property extraction & HTML formatting
+ * lib/notion/properties.ts - Pure Notion property extraction & HTML formatting
  * ────────────────────────────────────────────────────────────────────────────
  * Stateless helpers shared by the article catalog, block renderer, access checks,
  * translations, and navigation. Performs zero Notion API calls so every layer
@@ -353,7 +353,7 @@ export function extractPageProperties(page: NotionPageLike): NotionArticleSummar
     tags = [tagProp.select.name]
   }
 
-  // Category — check dedicated property, fall back to first tag
+  // Category - check dedicated property, fall back to first tag
   let category = ''
   const catProp = props.Category || props.category
   if (catProp?.select?.name) {

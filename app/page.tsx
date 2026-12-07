@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     title: 'ServiceNow Knowledge Hub · Jun Mai - Trungsqrt',
-    description: 'Master ServiceNow with calm clarity — curated lessons, labs, and reference notes.',
+    description: 'Master ServiceNow with calm clarity - curated lessons, labs, and reference notes.',
     url: SITE_URL,
     type: 'website',
   },
@@ -82,7 +82,7 @@ export default async function Home() {
         </h1>
         <p className="text-[0.98rem] md:text-[1.02rem] leading-[1.8] text-ink-500 dark:text-sage-400 max-w-prose">
           A serene knowledge space for IT professionals navigating ServiceNow&apos;s vast ecosystem.
-          Curated lessons, labs, and reference notes — structured for deep learning.
+          Curated lessons, labs, and reference notes - structured for deep learning.
         </p>
       </header>
 

@@ -1,5 +1,5 @@
 /**
- * lib/study/services/practice-service.ts — Practice Mode (isolated from FSRS)
+ * lib/study/services/practice-service.ts - Practice Mode (isolated from FSRS)
  * ────────────────────────────────────────────────────────────────────────────
  * Serves sanitized question prompts, performs optional immediate server-side
  * answer checking, and grades remaining unchecked answers in one batch request

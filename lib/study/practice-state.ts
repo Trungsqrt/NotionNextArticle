@@ -1,5 +1,5 @@
 /**
- * lib/study/practice-state.ts — Pure helpers for Practice Mode error, retry,
+ * lib/study/practice-state.ts - Pure helpers for Practice Mode error, retry,
  * and exam-selection synchronization (P1, P2, P3 + batch finish & auth recovery).
  */
 
@@ -10,27 +10,27 @@ export interface PracticeExamRef {
 
 export type PracticeError =
   | {
-      kind: 'load_exam'
-      examId: string
-      message: string
-      isSwitch: boolean
-      authRequired?: boolean
-    }
+    kind: 'load_exam'
+    examId: string
+    message: string
+    isSwitch: boolean
+    authRequired?: boolean
+  }
   | {
-      kind: 'check_answer'
-      questionId: string
-      selectedOptionIds: string[]
-      message: string
-      authRequired?: boolean
-      accountMismatch?: boolean
-    }
+    kind: 'check_answer'
+    questionId: string
+    selectedOptionIds: string[]
+    message: string
+    authRequired?: boolean
+    accountMismatch?: boolean
+  }
   | {
-      kind: 'finish_practice'
-      examId: string
-      message: string
-      authRequired?: boolean
-      accountMismatch?: boolean
-    }
+    kind: 'finish_practice'
+    examId: string
+    message: string
+    authRequired?: boolean
+    accountMismatch?: boolean
+  }
 
 /**
  * Resolves a requested examId (e.g. from URL search params or user selection)

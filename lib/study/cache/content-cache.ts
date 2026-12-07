@@ -1,5 +1,5 @@
 /**
- * lib/study/cache/content-cache.ts — Bounded server-side TTL cache for published Study content
+ * lib/study/cache/content-cache.ts - Bounded server-side TTL cache for published Study content
  * ────────────────────────────────────────────────────────────────────────────────────────────
  * Caches ONLY published `ExamCollection` and `StudyQuestion` records in server memory
  * (isolated from public `globalThis.__notionCache`).

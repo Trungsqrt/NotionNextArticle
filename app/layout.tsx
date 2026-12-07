@@ -30,7 +30,7 @@ const GA_MEASUREMENT_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim()
 const AUTHOR_NAME = 'Jun Mai - Trungsqrt'
 const SITE_TITLE = 'ServiceNow Knowledge Hub · Jun Mai - Trungsqrt'
 const SITE_DESCRIPTION =
-  'Master ServiceNow with calm clarity — curated architecture notes, CSDM/CMDB labs, performance deep-dives, and reference cards by Jun Mai - Trungsqrt.'
+  'Master ServiceNow with calm clarity - curated architecture notes, CSDM/CMDB labs, performance deep-dives, and reference cards by Jun Mai - Trungsqrt.'
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

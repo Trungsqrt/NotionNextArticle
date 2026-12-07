@@ -101,7 +101,7 @@ export function ExamActiveView({
           <p className="text-xs text-ink-400 dark:text-sage-500 mt-1 mb-0">
             Answered {answeredTotal} / {session.questions.length} ·{' '}
             {deadlineReached
-              ? 'Time is up — answers are locked awaiting submission.'
+              ? 'Time is up - answers are locked awaiting submission.'
               : 'Answers are graded server-side upon submission.'}
           </p>
         </div>

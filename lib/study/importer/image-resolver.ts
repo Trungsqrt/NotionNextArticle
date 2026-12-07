@@ -1,5 +1,5 @@
 /**
- * lib/study/importer/image-resolver.ts — Safe local image path & file resolver
+ * lib/study/importer/image-resolver.ts - Safe local image path & file resolver
  * ────────────────────────────────────────────────────────────────────────────
  * Resolves relative `<img src="...">` paths against the HTML file's directory,
  * prevents path traversal outside the source root, rejects remote/data/script
@@ -28,22 +28,22 @@ const DISALLOWED_PROTOCOL_REGEX = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
 export type ResolveImageResult =
   | {
-      ok: true
-      absolutePath: string
-      relativeToSourceRoot: string
-      originalFilename: string
-      contentType: string
-      byteLength: number
-      sha256: string
-    }
+    ok: true
+    absolutePath: string
+    relativeToSourceRoot: string
+    originalFilename: string
+    contentType: string
+    byteLength: number
+    sha256: string
+  }
   | {
-      ok: false
-      kind: 'invalid' | 'missing' | 'oversized'
-      reason: string
-      resolvedPath?: string
-      byteLength?: number
-      maxFileBytes?: number
-    }
+    ok: false
+    kind: 'invalid' | 'missing' | 'oversized'
+    reason: string
+    resolvedPath?: string
+    byteLength?: number
+    maxFileBytes?: number
+  }
 
 /**
  * Safely resolves and validates a single local image reference relative to

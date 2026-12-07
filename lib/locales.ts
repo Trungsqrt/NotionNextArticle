@@ -1,5 +1,5 @@
 /**
- * lib/locales.ts — Article content locale configuration
+ * lib/locales.ts - Article content locale configuration
  * ──────────────────────────────────────────────────────────────────────────
  * Isomorphic (safe for server and client components). This only describes
  * the languages that *article content* can be written in. The website UI
@@ -9,7 +9,7 @@
  *   1. Add its code to SUPPORTED_LOCALES.
  *   2. Add an entry to LOCALE_META.
  *   3. (Optional) Add free-text aliases to LOCALE_ALIASES.
- * No other code needs to change — the data layer, switcher, hreflang and
+ * No other code needs to change - the data layer, switcher, hreflang and
  * sitemap all iterate over SUPPORTED_LOCALES.
  */
 

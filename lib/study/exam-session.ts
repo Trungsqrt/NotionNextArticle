@@ -1,5 +1,5 @@
 /**
- * lib/study/exam-session.ts — Pure Mock Exam countdown & session lifecycle controller
+ * lib/study/exam-session.ts - Pure Mock Exam countdown & session lifecycle controller
  * ────────────────────────────────────────────────────────────────────────────────────
  * Provides:
  * - Drift-free countdown calculation derived solely from the session's absolute
@@ -149,7 +149,7 @@ export function parseExamSubmitError(status: number, body: unknown): ParsedExamS
   return {
     code: 'TRANSIENT',
     retryable: true,
-    message: serverMessage || 'Unable to grade exam right now. Your answers are preserved — please retry.',
+    message: serverMessage || 'Unable to grade exam right now. Your answers are preserved - please retry.',
   }
 }
 
@@ -170,7 +170,7 @@ function getDefaultMessageForErrorCode(code: ExamSubmitErrorCode): string {
     case 'EXAM_QUESTIONS_INVALID':
       return 'One or more questions in this exam changed or became unavailable while your attempt was in progress, so it cannot be graded reliably. Please start a new attempt.'
     default:
-      return 'Unable to grade exam right now. Your answers are preserved — please retry.'
+      return 'Unable to grade exam right now. Your answers are preserved - please retry.'
   }
 }
 
@@ -361,8 +361,8 @@ export function createMockExamController(
       if (disposed || controller.signal.aborted || seqAtSubmit !== sessionSeq) return
       const fallbackMessage =
         err instanceof Error && err.message.trim().length > 0 && err.name !== 'AbortError'
-          ? 'Unable to reach the server to grade your exam. Your answers are preserved — please retry.'
-          : 'Unable to grade exam right now. Your answers are preserved — please retry.'
+          ? 'Unable to reach the server to grade your exam. Your answers are preserved - please retry.'
+          : 'Unable to grade exam right now. Your answers are preserved - please retry.'
       updateState({
         error: fallbackMessage,
         submitErrorCode: 'TRANSIENT',

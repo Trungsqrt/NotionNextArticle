@@ -1,5 +1,5 @@
 /**
- * lib/study/keyboard.ts — Lightweight keyboard shortcut guards for Study Room
+ * lib/study/keyboard.ts - Lightweight keyboard shortcut guards for Study Room
  * ────────────────────────────────────────────────────────────────────────────
  * Pure guards to ensure Study Room shortcuts respect editable fields, dialogs,
  * IME composition, key repeat, modifier keys, and native focused controls.
@@ -49,9 +49,9 @@ const OPEN_DIALOG_SELECTOR =
 function isElementLike(target: unknown): target is ElementLike {
   return Boolean(
     target &&
-      typeof target === 'object' &&
-      'tagName' in target &&
-      typeof (target as ElementLike).tagName === 'string'
+    typeof target === 'object' &&
+    'tagName' in target &&
+    typeof (target as ElementLike).tagName === 'string'
   )
 }
 

@@ -234,7 +234,7 @@ function createRecallRemovalRepos() {
   return { repos, exam, cardStates, reviewEvents, bookmarks }
 }
 
-describe('Active Recall — Remove from Recall optimistic queue transitions', () => {
+describe('Active Recall - Remove from Recall optimistic queue transitions', () => {
   it('optimistically removes a due card in the middle of the queue and advances immediately', () => {
     const q1 = makeQueueItem('q-1', 'exam-1', 'due')
     const q2 = makeQueueItem('q-2', 'exam-1', 'new')
@@ -310,7 +310,7 @@ describe('Active Recall — Remove from Recall optimistic queue transitions', ()
   })
 })
 
-describe('Active Recall — pending removal filtering and sync controller reuse', () => {
+describe('Active Recall - pending removal filtering and sync controller reuse', () => {
   it('filters locally pending-removed cards out of reloaded recall queues and updates counts accurately', () => {
     const serverQueue: RecallQueueResponse = {
       items: [
@@ -385,7 +385,7 @@ describe('Active Recall — pending removal filtering and sync controller reuse'
       fetchImpl: fakeFetch,
       debounceMs: 0,
       maxRetries: 0,
-      sleepFn: async () => {},
+      sleepFn: async () => { },
       onStateChange: (snap) => {
         snapshots.push(snap)
       },
@@ -433,7 +433,7 @@ describe('Active Recall — pending removal filtering and sync controller reuse'
   })
 })
 
-describe('Active Recall — FSRS preservation & re-bookmarking guarantees', () => {
+describe('Active Recall - FSRS preservation & re-bookmarking guarantees', () => {
   it('removing a bookmark excludes the card from Active Recall while preserving FSRS state and review history, and re-bookmarking reuses existing state', async () => {
     const { repos, exam, cardStates, reviewEvents } = createRecallRemovalRepos()
     const userId = SYNTHETIC_USER.userId
@@ -516,7 +516,7 @@ describe('Active Recall — FSRS preservation & re-bookmarking guarantees', () =
   })
 })
 
-describe('Active Recall — final edge case protections', () => {
+describe('Active Recall - final edge case protections', () => {
   it('discovers pending bookmark operations across all relevant exams for the authenticated user only', () => {
     const storage = createMemoryStorage()
 
@@ -580,7 +580,7 @@ describe('Active Recall — final edge case protections', () => {
       fetchImpl: fakeFetch,
       debounceMs: 0,
       maxRetries: 0,
-      sleepFn: async () => {},
+      sleepFn: async () => { },
       onStateChange: (snap) => {
         tracker.reconcileSyncSnapshot('exam-1', snap)
       },
@@ -657,7 +657,7 @@ describe('Active Recall — final edge case protections', () => {
       tracker.getExcludedEntriesForRequest(reqSeq)
     )
 
-    // q-26 is preserved cleanly — no premature session completion
+    // q-26 is preserved cleanly - no premature session completion
     assert.deepEqual(
       filtered.items.map((item) => item.prompt.questionId),
       ['q-26']
@@ -696,7 +696,7 @@ describe('Active Recall — final edge case protections', () => {
       truncatedResponse,
       tracker.getExcludedEntriesForRequest(reqSeq)
     )
-    // Counts must remain exact (29 due / 31 bookmarked) — never double-decremented to 28 / 30
+    // Counts must remain exact (29 due / 31 bookmarked) - never double-decremented to 28 / 30
     assert.equal(filteredOnlyAlreadySynced.items.length, 25)
     assert.equal(filteredOnlyAlreadySynced.dueCount, 29)
     assert.equal(filteredOnlyAlreadySynced.newCount, 0)
@@ -741,12 +741,12 @@ describe('Active Recall — final edge case protections', () => {
       {
         ...baseSnapshot,
         status: 'not_synced',
-        errorMessage: 'Offline — saved locally.',
+        errorMessage: 'Offline - saved locally.',
       },
     ])
     assert.equal(failedSummary.hasPendingSync, false)
     assert.equal(failedSummary.hasUnsyncedError, true)
-    assert.equal(failedSummary.errorMessage, 'Offline — saved locally.')
+    assert.equal(failedSummary.errorMessage, 'Offline - saved locally.')
 
     const confirmedSummary = summarizeRecallBookmarkSync([
       {

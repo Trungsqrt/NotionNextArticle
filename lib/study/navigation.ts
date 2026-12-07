@@ -1,5 +1,5 @@
 /**
- * lib/study/navigation.ts — Pure helpers for Private Study Room navigation state
+ * lib/study/navigation.ts - Pure helpers for Private Study Room navigation state
  * ──────────────────────────────────────────────────────────────────────────────
  * Determines active, pending, and duplicate tab navigation states without
  * coupling to React or Next.js internals, making transitions predictable and

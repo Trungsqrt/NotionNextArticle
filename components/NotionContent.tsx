@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * NotionContent.tsx — Client-side Notion content renderer using html-react-parser
+ * NotionContent.tsx - Client-side Notion content renderer using html-react-parser
  * ───────────────────────────────────────────────────────────────────────────────
  * Parses server-generated HTML into a clean React virtual DOM tree.
  * Replaces <div data-notion-component="..." data-props="..."></div> sentinels

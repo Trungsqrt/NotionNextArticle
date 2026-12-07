@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * NotionCodeBlock.tsx — Interactive Code Block with Independent Light / Dark theme toggle
+ * NotionCodeBlock.tsx - Interactive Code Block with Independent Light / Dark theme toggle
  * ───────────────────────────────────────────────────────────────────────────────────────
  * Uses react-syntax-highlighter (Prism) with oneLight / oneDark themes.
  * If language === 'mermaid', the block is rendered as an SVG diagram using MermaidDiagram.
@@ -87,24 +87,21 @@ export default function NotionCodeBlock({ codeText = '', language = '', caption 
 
   return (
     <div
-      className={`not-prose my-6 group/code relative rounded-xl border overflow-hidden shadow-sm transition-colors duration-200 ${
-        isDark ? 'bg-[#1d2021] border-neutral-800 text-neutral-200' : 'bg-[#fafafa] border-neutral-200 text-neutral-800'
-      }`}
+      className={`not-prose my-6 group/code relative rounded-xl border overflow-hidden shadow-sm transition-colors duration-200 ${isDark ? 'bg-[#1d2021] border-neutral-800 text-neutral-200' : 'bg-[#fafafa] border-neutral-200 text-neutral-800'
+        }`}
     >
       <style>{`.notion-code-block span { background-color: transparent !important; }`}</style>
 
       {/* ── Header bar ─────────────────────────────────────────────── */}
       <div
-        className={`flex items-center justify-between px-4 py-2 border-b transition-colors duration-200 select-none ${
-          isDark
+        className={`flex items-center justify-between px-4 py-2 border-b transition-colors duration-200 select-none ${isDark
             ? 'bg-[#282828] border-neutral-800 text-neutral-300'
             : 'bg-[#f4f4f5] border-neutral-200 text-neutral-600'
-        }`}
+          }`}
       >
         <span
-          className={`text-[0.7rem] font-mono font-semibold tracking-wider select-none uppercase ${
-            isDark ? 'text-neutral-400' : 'text-neutral-500'
-          }`}
+          className={`text-[0.7rem] font-mono font-semibold tracking-wider select-none uppercase ${isDark ? 'text-neutral-400' : 'text-neutral-500'
+            }`}
         >
           {langLabel}
         </span>
@@ -113,11 +110,10 @@ export default function NotionCodeBlock({ codeText = '', language = '', caption 
           <button
             type="button"
             onClick={toggleTheme}
-            className={`${buttonBase} ${
-              isDark
+            className={`${buttonBase} ${isDark
                 ? 'bg-neutral-700/60 text-neutral-300 border-neutral-600/70 hover:bg-neutral-600/70 hover:text-white'
                 : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100 hover:text-neutral-900 shadow-2xs'
-            }`}
+              }`}
             aria-label={isDark ? 'Switch code to light theme' : 'Switch code to dark theme'}
             title={isDark ? 'Switch code to light theme' : 'Switch code to dark theme'}
           >
@@ -171,15 +167,14 @@ export default function NotionCodeBlock({ codeText = '', language = '', caption 
             onClick={() => {
               void handleCopy()
             }}
-            className={`${buttonBase} ${
-              isCopied
+            className={`${buttonBase} ${isCopied
                 ? isDark
                   ? 'bg-green-900/50 text-green-300 border-green-700'
                   : 'bg-green-100 text-green-700 border-green-300'
                 : isDark
                   ? 'bg-neutral-700/60 text-neutral-300 border-neutral-600/70 hover:bg-neutral-600/70 hover:text-white'
                   : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100 hover:text-neutral-900 shadow-2xs'
-            }`}
+              }`}
             aria-label={isCopied ? 'Code copied' : 'Copy code'}
           >
             {isCopied ? (
@@ -223,15 +218,14 @@ export default function NotionCodeBlock({ codeText = '', language = '', caption 
           <button
             type="button"
             onClick={() => setIsWrapped((prev) => !prev)}
-            className={`${buttonBase} ${
-              isWrapped
+            className={`${buttonBase} ${isWrapped
                 ? isDark
                   ? 'bg-matcha-700/40 text-matcha-300 border-matcha-600/60'
                   : 'bg-matcha-100 text-matcha-700 border-matcha-300'
                 : isDark
                   ? 'bg-neutral-700/60 text-neutral-300 border-neutral-600/70 hover:bg-neutral-600/70 hover:text-white'
                   : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100 hover:text-neutral-900 shadow-2xs'
-            }`}
+              }`}
             aria-label={isWrapped ? 'Disable word wrap' : 'Enable word wrap'}
             title={isWrapped ? 'Unwrap long lines' : 'Wrap long lines'}
           >
@@ -296,22 +290,19 @@ export default function NotionCodeBlock({ codeText = '', language = '', caption 
         {/* ── Expand Overlay (Fades out smoothly) ───────────────────── */}
         {isLong && (
           <div
-            className={`absolute bottom-0 left-0 w-full h-32 flex items-end justify-center pb-4 bg-gradient-to-t transition-opacity duration-700 ease-in-out ${
-              isExpanded ? 'opacity-0 pointer-events-none' : 'opacity-100'
-            } ${
-              isDark
+            className={`absolute bottom-0 left-0 w-full h-32 flex items-end justify-center pb-4 bg-gradient-to-t transition-opacity duration-700 ease-in-out ${isExpanded ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              } ${isDark
                 ? 'from-[#1d2021]/95 via-[#1d2021]/60 to-transparent'
                 : 'from-[#fafafa]/95 via-[#fafafa]/60 to-transparent'
-            }`}
+              }`}
           >
             <button
               type="button"
               onClick={() => setIsExpanded(true)}
-              className={`group flex items-center gap-2 px-5 py-2 rounded-full text-xs font-serif italic tracking-wider transition-all duration-300 ease-out backdrop-blur-sm hover:-translate-y-0.5 hover:shadow-sm ${
-                isDark
+              className={`group flex items-center gap-2 px-5 py-2 rounded-full text-xs font-serif italic tracking-wider transition-all duration-300 ease-out backdrop-blur-sm hover:-translate-y-0.5 hover:shadow-sm ${isDark
                   ? 'text-neutral-400 hover:text-matcha-300 bg-[#282828]/50 border border-neutral-700/50 hover:border-matcha-700/50 hover:bg-[#282828]/80'
                   : 'text-neutral-500 hover:text-matcha-700 bg-white/50 border border-neutral-200/60 hover:border-matcha-300/60 hover:bg-white/80'
-              }`}
+                }`}
             >
               <span>Expand code</span>
               <svg

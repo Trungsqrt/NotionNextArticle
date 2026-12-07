@@ -83,7 +83,7 @@ function buildTestUser(overrides: Partial<StudyUser> = {}): {
   return { user, plainKey }
 }
 
-describe('Study Auth — Crypto, Login, Sessions & Revocation', () => {
+describe('Study Auth - Crypto, Login, Sessions & Revocation', () => {
   beforeEach(() => {
     clearStudyUserStatusCache()
     clearAllStudyRateLimits()

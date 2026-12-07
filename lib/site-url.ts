@@ -1,5 +1,5 @@
 /**
- * lib/site-url.ts — Canonical Site URL resolution & normalization
+ * lib/site-url.ts - Canonical Site URL resolution & normalization
  * ─────────────────────────────────────────────────────────────────
  * Preserves `NEXT_PUBLIC_SITE_URL` as the environment-variable override,
  * falls back to the canonical production domain, and strips any trailing

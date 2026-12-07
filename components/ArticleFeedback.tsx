@@ -9,7 +9,7 @@ export interface ArticleFeedbackProps {
 }
 
 /**
- * ArticleFeedback.tsx — Subtle Wabi-Sabi Article Correction & Feedback Prompt
+ * ArticleFeedback.tsx - Subtle Wabi-Sabi Article Correction & Feedback Prompt
  * ───────────────────────────────────────────────────────────────────────────
  * Rendered near the bottom of dynamic article pages using metadata already
  * fetched by app/[...slug]/page.tsx (zero extra Notion API requests).

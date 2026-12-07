@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/mock-exam.ts — Server-graded Mock Exam summary storage
+ * lib/study/local-progress/mock-exam.ts - Server-graded Mock Exam summary storage
  * ───────────────────────────────────────────────────────────────────────────────
  * Persists latest and best server-graded Mock Exam scores per `(userId, examId)`.
  * Never stores exam tokens, answer keys, or explanations.

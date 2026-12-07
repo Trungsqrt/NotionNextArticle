@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/pending-bookmarks.ts — User-scoped pending sync op recovery
+ * lib/study/local-progress/pending-bookmarks.ts - User-scoped pending sync op recovery
  * ────────────────────────────────────────────────────────────────────────────────────
  * Persists queued or failed bookmark add/remove mutations per `(userId, examId)` so
  * BookmarkSyncController and Active Recall can recover unsynced operations across

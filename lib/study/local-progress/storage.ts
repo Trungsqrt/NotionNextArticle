@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/storage.ts — Shared LocalStorage primitives & key builders
+ * lib/study/local-progress/storage.ts - Shared LocalStorage primitives & key builders
  * ───────────────────────────────────────────────────────────────────────────────────
  * Defines versioned, user- and exam-scoped key builders, validation bounds, and
  * safe JSON read/write/remove helpers that degrade gracefully when browser

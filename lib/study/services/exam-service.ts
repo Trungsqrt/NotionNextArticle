@@ -1,5 +1,5 @@
 /**
- * lib/study/services/exam-service.ts — Timed CSA Mock Exam simulation
+ * lib/study/services/exam-service.ts - Timed CSA Mock Exam simulation
  * ────────────────────────────────────────────────────────────────────
  * Starts a timed exam session with an HMAC-signed `examToken` (never exposing
  * answer keys before submission) and grades the entire exam server-side on

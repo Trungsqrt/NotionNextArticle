@@ -1,5 +1,5 @@
 /**
- * lib/study/bookmark-sync.ts — Hardened non-blocking client bookmark sync controller
+ * lib/study/bookmark-sync.ts - Hardened non-blocking client bookmark sync controller
  * ──────────────────────────────────────────────────────────────────────────────────
  * Decouples bookmark persistence from Practice studying while guaranteeing state
  * correctness across rapid toggles, slow GET responses, exam switches, reloads,
@@ -478,14 +478,14 @@ export function createBookmarkSyncController(
           shouldRetry = true
           failureMessage =
             res.status === 429
-              ? 'Sync busy — retry when ready.'
+              ? 'Sync busy - retry when ready.'
               : 'Bookmark not synced yet.'
         } else if (failureCode === 'ACCOUNT_MISMATCH') {
-          failureMessage = 'Signed-in account changed — refresh to sync.'
+          failureMessage = 'Signed-in account changed - refresh to sync.'
         } else {
           failureMessage =
             res.status === 401 || res.status === 403
-              ? 'Session expired — sign in again to sync.'
+              ? 'Session expired - sign in again to sync.'
               : 'Bookmark could not be synced.'
         }
       } catch {
@@ -494,8 +494,8 @@ export function createBookmarkSyncController(
         }
         shouldRetry = true
         failureMessage = timedOut
-          ? 'Sync timed out — saved locally.'
-          : 'Offline or unavailable — saved locally.'
+          ? 'Sync timed out - saved locally.'
+          : 'Offline or unavailable - saved locally.'
       } finally {
         clearTimeout(timeoutTimer)
         outerSignal?.removeEventListener('abort', onOuterAbort)

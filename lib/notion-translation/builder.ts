@@ -1,11 +1,11 @@
 /**
- * lib/notion-translation/builder.ts — Public Translation Worker Builder entry point
+ * lib/notion-translation/builder.ts - Public Translation Worker Builder entry point
  * ─────────────────────────────────────────────────────────────────────────────────
  * Preserves all public exports while delegating to cohesive modules under
  * `lib/notion-translation/builder/`:
- *   - `rich-text.ts`       — rich-text reconstruction, URL localization, Mermaid & 2000-char chunking
- *   - `block-tree.ts`      — translated Notion block tree assembly (`buildTranslatedBlockTree`)
- *   - `page-properties.ts` — Vietnamese slug generation & Notion page property payloads
+ *   - `rich-text.ts`       - rich-text reconstruction, URL localization, Mermaid & 2000-char chunking
+ *   - `block-tree.ts`      - translated Notion block tree assembly (`buildTranslatedBlockTree`)
+ *   - `page-properties.ts` - Vietnamese slug generation & Notion page property payloads
  */
 
 export {

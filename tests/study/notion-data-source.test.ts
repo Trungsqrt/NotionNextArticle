@@ -451,7 +451,7 @@ describe('Notion Database / Data Source ID Resolution & Cache Safety', () => {
     const p2Result = await raceResolver.resolve('db-race', { forceRefresh: true })
     assert.equal(p2Result.dataSourceId, 'ds-newer-v2')
 
-    // Now p1 finishes late with stale v1 — it MUST NOT overwrite ds-newer-v2 in cache!
+    // Now p1 finishes late with stale v1 - it MUST NOT overwrite ds-newer-v2 in cache!
     resolveFirst({ id: 'db-race', data_sources: [{ id: 'ds-stale-v1' }] })
     await p1
     const afterRace = await raceResolver.resolve('db-race')

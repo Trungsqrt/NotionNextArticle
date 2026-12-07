@@ -1,15 +1,15 @@
 /**
- * lib/notion-translation/writer.ts — Public Translation Worker Notion Writer entry point
+ * lib/notion-translation/writer.ts - Public Translation Worker Notion Writer entry point
  * ──────────────────────────────────────────────────────────────────────────────────────
  * Preserves all public exports while delegating to cohesive modules under
  * `lib/notion-translation/writer/`:
- *   - `types.ts`           — shared writer options, context, and descriptor interfaces
- *   - `fingerprint.ts`     — deterministic block fingerprinting & target prefix validation
- *   - `assets.ts`          — page icon sanitization and cover/icon media re-upload helpers
- *   - `reconciliation.ts`  — pre-append & uncertain-append reconciliation invariants
- *   - `block-converter.ts` — translated AST node -> Notion `BlockObjectRequest` conversion
- *   - `append.ts`          — 400 KB batch chunking, positional child pages & recursive appends
- *   - `page.ts`            — `createTranslatedNotionPage` dry-run, resume, and creation flow
+ *   - `types.ts`           - shared writer options, context, and descriptor interfaces
+ *   - `fingerprint.ts`     - deterministic block fingerprinting & target prefix validation
+ *   - `assets.ts`          - page icon sanitization and cover/icon media re-upload helpers
+ *   - `reconciliation.ts`  - pre-append & uncertain-append reconciliation invariants
+ *   - `block-converter.ts` - translated AST node -> Notion `BlockObjectRequest` conversion
+ *   - `append.ts`          - 400 KB batch chunking, positional child pages & recursive appends
+ *   - `page.ts`            - `createTranslatedNotionPage` dry-run, resume, and creation flow
  */
 
 export {

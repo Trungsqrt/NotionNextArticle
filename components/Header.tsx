@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * Header.tsx — Wabi-Sabi Matcha & "Moss & Ink" Navbar
+ * Header.tsx - Wabi-Sabi Matcha & "Moss & Ink" Navbar
  * ───────────────────────────────────────────────────
  * A quiet, Japanese editorial top navigation bar for the ServiceNow Knowledge Hub.
  */
@@ -15,7 +15,7 @@ export interface HeaderProps {
   isMenuOpen?: boolean
 }
 
-// ── Icon helpers (inline SVGs — no icon library dependency)
+// ── Icon helpers (inline SVGs - no icon library dependency)
 const SearchIcon = () => (
   <svg
     width="15"
@@ -185,7 +185,7 @@ export default function Header({ onMenuToggle, isMenuOpen = false }: HeaderProps
             href="/"
             id="header-brand-link"
             className="flex items-center gap-2.5 flex-shrink-0 group"
-            aria-label="ServiceNow Knowledge Hub — Home"
+            aria-label="ServiceNow Knowledge Hub - Home"
           >
             <span className="transition-transform duration-200 group-hover:scale-105">
               <MatchaLeaf />

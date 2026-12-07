@@ -1,5 +1,5 @@
 /**
- * lib/notion/access.ts — Public Knowledge Hub content authorization
+ * lib/notion/access.ts - Public Knowledge Hub content authorization
  * ─────────────────────────────────────────────────────────────────
  * Verifies that a requested Notion page or image block belongs to published
  * public Knowledge Hub content under `NOTION_ROOT_PAGE_ID` / `NOTION_DATABASE_ID`

@@ -1,5 +1,5 @@
 /**
- * scripts/study/import-exams.ts — CLI for importing local HTML exam banks
+ * scripts/study/import-exams.ts - CLI for importing local HTML exam banks
  * ────────────────────────────────────────────────────────────────────────
  * Usage:
  *   pnpm study:import --source "<absolute-folder-path>" --dry-run
@@ -29,7 +29,7 @@ function hasFlag(flag: string): boolean {
 }
 
 function printHumanReport(report: ImportDryRunReport): void {
-  console.log('\nPrivate Study Room — Exam Import Dry-Run Report')
+  console.log('\nPrivate Study Room - Exam Import Dry-Run Report')
   console.log('─────────────────────────────────────────────────────────────')
   console.log(`Source Directory          : ${report.sourceDir}`)
   console.log(`Per-File Size Limit       : ${(report.maxFileBytes / (1024 * 1024)).toFixed(1)} MB (Notion Free Plan)`)
@@ -70,7 +70,7 @@ function printHumanReport(report: ImportDryRunReport): void {
   if (report.invalidImageReferences.length > 0) {
     console.log('\nInvalid Image References:')
     for (const inv of report.invalidImageReferences) {
-      console.log(`  - ${inv.file} (${inv.questionId}, ${inv.placement}): ${inv.sourceRef} — ${inv.reason}`)
+      console.log(`  - ${inv.file} (${inv.questionId}, ${inv.placement}): ${inv.sourceRef} - ${inv.reason}`)
     }
   }
 

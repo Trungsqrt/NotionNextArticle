@@ -1,5 +1,5 @@
 /**
- * lib/notion/posts.ts — Published Knowledge Hub article catalog
+ * lib/notion/posts.ts - Published Knowledge Hub article catalog
  * ─────────────────────────────────────────────────────────────
  * Lists all published top-level articles from the configured Notion root
  * database or root page (with locale-based slug disambiguation).

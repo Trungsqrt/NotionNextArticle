@@ -231,29 +231,29 @@ function createSyncedBookmarkTestRepos(options?: {
     },
     ...(options?.includeBookmarksRepo !== false
       ? {
-          bookmarks: {
-            async findByUserAndExam(userId, examId) {
-              const v = bookmarks.get(buildBookmarkKey(userId, examId))
-              return v ? { ...v, questionIds: [...v.questionIds] } : null
-            },
-            async listByUser(userId) {
-              return [...bookmarks.values()]
-                .filter((b) => b.userId === userId)
-                .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
-            },
-            async save(record) {
-              if (options?.delayBookmarkSaveMs) {
-                await new Promise((r) => setTimeout(r, options.delayBookmarkSaveMs))
-              }
-              counters.bookmarkSaves += 1
-              bookmarks.set(record.bookmarkKey, {
-                ...record,
-                questionIds: [...record.questionIds],
-              })
-              return { ...record, questionIds: [...record.questionIds] }
-            },
+        bookmarks: {
+          async findByUserAndExam(userId, examId) {
+            const v = bookmarks.get(buildBookmarkKey(userId, examId))
+            return v ? { ...v, questionIds: [...v.questionIds] } : null
           },
-        }
+          async listByUser(userId) {
+            return [...bookmarks.values()]
+              .filter((b) => b.userId === userId)
+              .map((b) => ({ ...b, questionIds: [...b.questionIds] }))
+          },
+          async save(record) {
+            if (options?.delayBookmarkSaveMs) {
+              await new Promise((r) => setTimeout(r, options.delayBookmarkSaveMs))
+            }
+            counters.bookmarkSaves += 1
+            bookmarks.set(record.bookmarkKey, {
+              ...record,
+              questionIds: [...record.questionIds],
+            })
+            return { ...record, questionIds: [...record.questionIds] }
+          },
+        },
+      }
       : {}),
   }
 
@@ -683,7 +683,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
       userId: SYNTHETIC_USER.userId,
       examId: 'exam-1',
       validQuestionIds: new Set(['q-1', 'q-2']),
-      onStateChange: () => {},
+      onStateChange: () => { },
       fetchImpl: mockFetch,
       storage,
       debounceMs: 0,
@@ -756,7 +756,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
       userId: SYNTHETIC_USER.userId,
       examId: 'exam-1',
       validQuestionIds: new Set(['q-1', 'q-2']),
-      onStateChange: () => {},
+      onStateChange: () => { },
       fetchImpl: mockFetch,
       storage,
       debounceMs: 40,
@@ -852,7 +852,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
       userId: SYNTHETIC_USER.userId,
       examId: 'exam-1',
       validQuestionIds: new Set(['q-1', 'q-2', 'q-3']),
-      onStateChange: () => {},
+      onStateChange: () => { },
       fetchImpl: mockFetch,
       storage,
       debounceMs: 0,
@@ -865,7 +865,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
     assert.deepEqual(ctrl.getSnapshot().bookmarks, { 'q-1': true, 'q-2': true })
     assert.equal(ctrl.getSnapshot().status, 'saved')
 
-    // Now the stale GET resolves with only ['q-1'] — must NOT overwrite ['q-1', 'q-2']!
+    // Now the stale GET resolves with only ['q-1'] - must NOT overwrite ['q-1', 'q-2']!
     releaseSlowGet!()
     await getPromise
     assert.deepEqual(ctrl.getSnapshot().bookmarks, { 'q-1': true, 'q-2': true })
@@ -916,7 +916,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
       userId: SYNTHETIC_USER.userId,
       examId: 'exam-1',
       validQuestionIds: new Set(['q-1', 'q-2']),
-      onStateChange: () => {},
+      onStateChange: () => { },
       fetchImpl: mockFetch,
       storage,
       debounceMs: 0,
@@ -933,7 +933,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
       userId: SYNTHETIC_USER.userId,
       examId: 'exam-1',
       validQuestionIds: new Set(['q-1', 'q-2']),
-      onStateChange: () => {},
+      onStateChange: () => { },
       fetchImpl: mockFetch,
       storage,
       debounceMs: 30,
@@ -942,7 +942,7 @@ describe('Non-blocking Bookmark Synchronization', () => {
     ctrlB.toggle('q-2')
     assert.deepEqual(ctrlB.getSnapshot().bookmarks, { 'q-1': true, 'q-2': true })
 
-    // 4. Old ctrlA's POST #1 completes — must reconcile q-1 into ctrlB WITHOUT erasing q-2
+    // 4. Old ctrlA's POST #1 completes - must reconcile q-1 into ctrlB WITHOUT erasing q-2
     releaseFirstPost!()
     await new Promise((r) => setTimeout(r, 80))
 

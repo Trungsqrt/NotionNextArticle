@@ -1,5 +1,5 @@
 /**
- * lib/study/local-progress/practice.ts — Practice attempt & completion summary storage
+ * lib/study/local-progress/practice.ts - Practice attempt & completion summary storage
  * ────────────────────────────────────────────────────────────────────────────────────
  * Persists ongoing Practice Mode progress (checked correctness booleans, selected
  * option IDs, question contentVersions, position, filter) and latest completed

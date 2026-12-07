@@ -1,5 +1,5 @@
 /**
- * lib/notion/renderer.ts — Notion block hydration & HTML rendering
+ * lib/notion/renderer.ts - Notion block hydration & HTML rendering
  * ────────────────────────────────────────────────────────────────
  * Owns the shared `NotionRenderer` instance (configured with `@notion-render/hljs-plugin`
  * and custom Wabi-Sabi block renderers), recursive child block hydration (`getChildBlocks`
@@ -138,7 +138,7 @@ renderer.addBlockRenderer(
       return t === 'rich_text' && (lower === 'summary' || lower === 'description' || lower === 'desc')
     })
 
-    // ── Build each card — mirrors CourseCard.tsx exactly ─────────────────
+    // ── Build each card - mirrors CourseCard.tsx exactly ─────────────────
     const cardsHtml = rows
       .map((row) => {
         const props = row.properties || {}
@@ -157,13 +157,13 @@ renderer.addBlockRenderer(
           if (!slug) slug = row.id.replace(/-/g, '')
         }
         const safeSlug = escapeHtml(slug)
-        const safeTitle = escapeHtml(titleText) || '—'
+        const safeTitle = escapeHtml(titleText) || '-'
 
         // ── Icon emoji ────────────────────────────────────────────────────
         const rowEmoji = typeof row.icon === 'object' && row.icon !== null ? row.icon.emoji : undefined
         const iconEmoji = rowEmoji ? escapeHtml(rowEmoji) : ''
 
-        // ── Cover — mirrors CardCover in CourseCard.tsx ────────────────────
+        // ── Cover - mirrors CardCover in CourseCard.tsx ────────────────────
         const coverUrl = row.cover?.external?.url || row.cover?.file?.url || null
         const coverIsNotionHosted = row.cover?.type === 'file'
         let coverHtml: string
@@ -178,9 +178,9 @@ renderer.addBlockRenderer(
           const inner = iconEmoji
             ? `<span class="text-4xl select-none transition-transform duration-300 group-hover:scale-110" aria-hidden="true">${iconEmoji}</span>`
             : `<svg width="60" height="60" viewBox="0 0 60 60" fill="none" style="opacity:0.3" aria-hidden="true">` +
-              `<path d="M30 8 C40 8 52 16 52 30 C52 44 44 52 30 52 C16 52 8 44 8 30 C8 16 20 8 30 8 Z" fill="rgba(122,139,105,0.5)"/>` +
-              `<path d="M30 16 C36 16 44 22 44 30 C44 38 38 44 30 44 C22 44 16 38 16 30 C16 22 24 16 30 16 Z" fill="rgba(175,201,163,0.6)"/>` +
-              `</svg>`
+            `<path d="M30 8 C40 8 52 16 52 30 C52 44 44 52 30 52 C16 52 8 44 8 30 C8 16 20 8 30 8 Z" fill="rgba(122,139,105,0.5)"/>` +
+            `<path d="M30 16 C36 16 44 22 44 30 C44 38 38 44 30 44 C22 44 16 38 16 30 C16 22 24 16 30 16 Z" fill="rgba(175,201,163,0.6)"/>` +
+            `</svg>`
           coverHtml =
             `<div class="aspect-[16/7] overflow-hidden flex-shrink-0 flex items-center justify-center" ` +
             `style="background:linear-gradient(135deg,rgba(122,139,105,0.12) 0%,rgba(174,201,163,0.18) 60%,rgba(234,230,223,0.10) 100%)" aria-hidden="true">` +
@@ -188,7 +188,7 @@ renderer.addBlockRenderer(
             `</div>`
         }
 
-        // ── Tag chips — mirrors TagChip in CourseCard.tsx ──────────────────
+        // ── Tag chips - mirrors TagChip in CourseCard.tsx ──────────────────
         let tagsHtml = ''
         if (badgeKeys.length > 0) {
           const allBadges = badgeKeys
@@ -238,23 +238,23 @@ renderer.addBlockRenderer(
         // ── Title link ────────────────────────────────────────────────────
         const titleLinkContent = slug
           ? `<a href="/${safeSlug}" id="course-card-${safeSlug}" class="block no-underline group/title">` +
-            `<h2 class="font-serif font-medium text-[1rem] leading-snug text-balance text-ink-700 dark:text-sage-100 group-hover/title:text-matcha-600 dark:group-hover/title:text-matcha-300 transition-colors duration-200 line-clamp-2">` +
-            safeTitle +
-            `</h2></a>`
+          `<h2 class="font-serif font-medium text-[1rem] leading-snug text-balance text-ink-700 dark:text-sage-100 group-hover/title:text-matcha-600 dark:group-hover/title:text-matcha-300 transition-colors duration-200 line-clamp-2">` +
+          safeTitle +
+          `</h2></a>`
           : `<h2 class="font-serif font-medium text-[1rem] leading-snug text-balance text-ink-700 dark:text-sage-100 line-clamp-2">${safeTitle}</h2>`
 
-        // ── Read CTA — mirrors CourseCard "Read →" ────────────────────────
+        // ── Read CTA - mirrors CourseCard "Read →" ────────────────────────
         const readCta = slug
           ? `<a href="/${safeSlug}" aria-label="Read ${safeTitle}" ` +
-            `class="flex items-center gap-1.5 flex-shrink-0 text-[0.75rem] font-medium text-matcha-500 dark:text-matcha-400 hover:text-matcha-600 dark:hover:text-matcha-300 transition-colors duration-200 no-underline" tabindex="0">` +
-            `<span>Read</span>` +
-            `<span class="transition-transform duration-200 group-hover:translate-x-0.5">` +
-            `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>` +
-            `</span>` +
-            `</a>`
+          `class="flex items-center gap-1.5 flex-shrink-0 text-[0.75rem] font-medium text-matcha-500 dark:text-matcha-400 hover:text-matcha-600 dark:hover:text-matcha-300 transition-colors duration-200 no-underline" tabindex="0">` +
+          `<span>Read</span>` +
+          `<span class="transition-transform duration-200 group-hover:translate-x-0.5">` +
+          `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>` +
+          `</span>` +
+          `</a>`
           : ''
 
-        // ── Assemble card — DOM mirrors CourseCard.tsx ────────────────────
+        // ── Assemble card - DOM mirrors CourseCard.tsx ────────────────────
         return (
           `<article class="group relative flex flex-col rounded-card ` +
           `bg-rice-paper-100 dark:bg-tea-slate-300 ` +
@@ -756,10 +756,10 @@ export async function getChildBlocks(
             )
             const localeFilteredRows = hasAnyLocaleProp
               ? publishedRows.filter((row) => {
-                  const rowLocaleProp = findPropertyByName(row.properties || {}, ['Locale', 'locale'])
-                  const rowLocale = normalizeLocale(getPropertyPlainText(rowLocaleProp))
-                  return rowLocale === targetLocale
-                })
+                const rowLocaleProp = findPropertyByName(row.properties || {}, ['Locale', 'locale'])
+                const rowLocale = normalizeLocale(getPropertyPlainText(rowLocaleProp))
+                return rowLocale === targetLocale
+              })
               : publishedRows
 
             block.database_rows = localeFilteredRows.sort((a, b) => {
@@ -840,9 +840,9 @@ export async function getChildBlocks(
         const headingPayload = block.type?.startsWith('heading_') ? block[block.type] : undefined
         const isToggleHeading = Boolean(
           headingPayload &&
-            typeof headingPayload === 'object' &&
-            'is_toggleable' in headingPayload &&
-            (headingPayload as { is_toggleable?: boolean }).is_toggleable
+          typeof headingPayload === 'object' &&
+          'is_toggleable' in headingPayload &&
+          (headingPayload as { is_toggleable?: boolean }).is_toggleable
         )
 
         if (

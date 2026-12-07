@@ -29,11 +29,10 @@ function StatCard({
         {label}
       </p>
       <p
-        className={`font-serif text-3xl font-medium tabular-nums mt-2 mb-0 ${
-          accent
+        className={`font-serif text-3xl font-medium tabular-nums mt-2 mb-0 ${accent
             ? 'text-matcha-600 dark:text-matcha-300'
             : 'text-ink-700 dark:text-sage-100'
-        }`}
+          }`}
       >
         {value}
       </p>
@@ -284,7 +283,7 @@ export default function StudyDashboardClient({
           value={
             overview.latestPracticeAccuracy !== null
               ? `${overview.latestPracticeAccuracy}%`
-              : '—'
+              : '-'
           }
           sublabel={
             overview.latestPracticeAccuracy !== null
@@ -294,7 +293,7 @@ export default function StudyDashboardClient({
         />
         <StatCard
           label="Best Exam Score"
-          value={overview.bestExamScore !== null ? `${overview.bestExamScore}%` : '—'}
+          value={overview.bestExamScore !== null ? `${overview.bestExamScore}%` : '-'}
           sublabel={
             overview.bestExamScore !== null
               ? 'Highest graded simulation'

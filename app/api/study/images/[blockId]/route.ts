@@ -1,5 +1,5 @@
 /**
- * app/api/study/images/[blockId]/route.ts — Authenticated private study image delivery
+ * app/api/study/images/[blockId]/route.ts - Authenticated private study image delivery
  * ────────────────────────────────────────────────────────────────────────────────────
  * Streams private Notion-hosted study images strictly to authenticated Study Room
  * sessions using the isolated `STUDY_NOTION_TOKEN` integration.
