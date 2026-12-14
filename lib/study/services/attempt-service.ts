@@ -57,6 +57,8 @@ export interface AttemptPersistenceSaved {
   attemptId: string
   completedAt: string
   duplicate: boolean
+  /** True only when STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID is configured and answer rows were persisted */
+  answersPersisted: boolean
   answersSavedCount: number
 }
 
@@ -71,10 +73,22 @@ export interface AttemptPersistenceFailed {
 
 export type AttemptPersistenceResult = AttemptPersistenceSaved | AttemptPersistenceFailed
 
+/**
+ * Compact server-signed selection snapshot used only when optional answer-level
+ * persistence is enabled and question lookup failed during finish. On retry,
+ * authoritative correct answers and versions are loaded from Notion—never trusted
+ * from the client.
+ */
+export interface PracticeAnswerRetrySource {
+  examId: string
+  selectionsByQuestionId: Record<string, string[]>
+}
+
 interface AttemptSaveReceiptPayload {
   sub: string
   attempt: StudyAttemptRecord
   answers?: StudyAttemptAnswerRecord[]
+  practiceAnswerSource?: PracticeAnswerRetrySource
   iat: number
   exp: number
 }
@@ -175,13 +189,56 @@ export function verifyAttemptSaveReceipt(
     })
   }
 
+  let validatedPracticeSource: PracticeAnswerRetrySource | undefined
+  if (obj.practiceAnswerSource !== undefined) {
+    const src = obj.practiceAnswerSource as Partial<PracticeAnswerRetrySource>
+    if (
+      !src ||
+      typeof src !== 'object' ||
+      typeof src.examId !== 'string' ||
+      src.examId !== parsedAttempt.data.examId ||
+      !src.selectionsByQuestionId ||
+      typeof src.selectionsByQuestionId !== 'object' ||
+      Array.isArray(src.selectionsByQuestionId)
+    ) {
+      throw new AttemptServiceError('RECEIPT_INVALID', 400, 'Invalid attempt save receipt.')
+    }
+    const cleanSelections: Record<string, string[]> = {}
+    for (const [qId, optIds] of Object.entries(src.selectionsByQuestionId)) {
+      if (
+        typeof qId !== 'string' ||
+        qId.trim().length === 0 ||
+        !Array.isArray(optIds) ||
+        optIds.length > 10 ||
+        !optIds.every((id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 16)
+      ) {
+        throw new AttemptServiceError('RECEIPT_INVALID', 400, 'Invalid attempt save receipt.')
+      }
+      cleanSelections[qId] = optIds.map((id) => id.trim())
+    }
+    validatedPracticeSource = {
+      examId: src.examId,
+      selectionsByQuestionId: cleanSelections,
+    }
+  }
+
   return {
     sub: obj.sub,
     attempt: parsedAttempt.data,
     ...(validatedAnswers ? { answers: validatedAnswers } : {}),
+    ...(validatedPracticeSource ? { practiceAnswerSource: validatedPracticeSource } : {}),
     iat: obj.iat,
     exp: obj.exp,
   }
+}
+
+function isoInstantsEqual(a: string, b: string): boolean {
+  const aMs = Date.parse(a)
+  const bMs = Date.parse(b)
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return aMs === bMs
+  }
+  return a === b
 }
 
 function attemptsMatch(a: StudyAttemptRecord, b: StudyAttemptRecord): boolean {
@@ -190,6 +247,9 @@ function attemptsMatch(a: StudyAttemptRecord, b: StudyAttemptRecord): boolean {
     a.userId === b.userId &&
     a.examId === b.examId &&
     a.mode === b.mode &&
+    isoInstantsEqual(a.startedAt, b.startedAt) &&
+    isoInstantsEqual(a.completedAt, b.completedAt) &&
+    a.durationSec === b.durationSec &&
     a.totalQuestions === b.totalQuestions &&
     a.answeredQuestions === b.answeredQuestions &&
     a.correctAnswers === b.correctAnswers &&
@@ -273,6 +333,45 @@ export function buildPracticeAttemptAnswerRecords(params: {
       correctOptionIds: [...q.correctOptionIds],
       result: isSkipped ? 'skipped' : isCorrect ? 'correct' : 'incorrect',
       contentVersion: graded?.contentVersion ?? q.contentVersion,
+    })
+  }
+  return records
+}
+
+export function buildPracticeAttemptAnswerRecordsFromSelections(params: {
+  attemptId: string
+  userId: string
+  questions: readonly StudyQuestion[]
+  selectionsByQuestionId: Readonly<Record<string, readonly string[]>>
+}): StudyAttemptAnswerRecord[] {
+  const records: StudyAttemptAnswerRecord[] = []
+  for (let i = 0; i < params.questions.length; i++) {
+    const q = params.questions[i]
+    const order = i + 1
+    const validOptionIds = new Set(q.options.map((opt) => opt.id))
+    const selectedOptionIds = [
+      ...new Set(
+        (params.selectionsByQuestionId[q.questionId] || [])
+          .map((id) => String(id || '').trim())
+          .filter((id) => validOptionIds.has(id))
+      ),
+    ]
+    const isSkipped = selectedOptionIds.length === 0
+    const isCorrect =
+      !isSkipped &&
+      selectedOptionIds.length === q.correctOptionIds.length &&
+      selectedOptionIds.every((id) => q.correctOptionIds.includes(id))
+
+    records.push({
+      answerRecordId: buildAttemptAnswerRecordId(params.attemptId, order),
+      attemptId: params.attemptId,
+      userId: params.userId,
+      questionId: q.questionId,
+      questionOrder: order,
+      selectedOptionIds,
+      correctOptionIds: [...q.correctOptionIds],
+      result: isSkipped ? 'skipped' : isCorrect ? 'correct' : 'incorrect',
+      contentVersion: q.contentVersion,
     })
   }
   return records
@@ -426,6 +525,7 @@ export async function persistCompletedAttempt(
         attemptId: validAttempt.attemptId,
         completedAt: existing?.completedAt || validAttempt.completedAt,
         duplicate,
+        answersPersisted: Boolean(answersRepo && answersSavedCount > 0),
         answersSavedCount,
       }
     },
@@ -435,6 +535,9 @@ export async function persistCompletedAttempt(
 
 /**
  * Best-effort wrapper used right after server-side grading succeeds:
+ * - Runs optional answer-record preparation (when `repos.attemptAnswers` is
+ *   configured) inside the persistence boundary so optional question-lookup or
+ *   answer-write failures can never turn a graded attempt into a 503 failure.
  * - On success: returns `{ status: 'saved', ... }`.
  * - On persistence failure: logs a safe structured error, preserves the graded
  *   response, and returns `{ status: 'failed', saveReceiptToken, retryable }` so
@@ -444,25 +547,42 @@ export async function tryPersistCompletedAttempt(
   input: {
     attempt: StudyAttemptRecord
     answers?: readonly StudyAttemptAnswerRecord[]
+    /** Optional lazy answer builder invoked only when `repos.attemptAnswers` is configured */
+    prepareAnswers?: () => Promise<readonly StudyAttemptAnswerRecord[]>
+    /** Server-verified selection source embedded in retry receipt if `prepareAnswers` fails */
+    practiceAnswerSource?: PracticeAnswerRetrySource
     sessionSecret?: string
     lockOptions?: DistributedLockOptions
   },
   repos: StudyRepositories
 ): Promise<AttemptPersistenceResult> {
+  let resolvedAnswers: readonly StudyAttemptAnswerRecord[] | undefined = input.answers
+  let answerPrepFailed = false
+
   try {
+    if (repos.attemptAnswers && !resolvedAnswers && input.prepareAnswers) {
+      try {
+        resolvedAnswers = await input.prepareAnswers()
+      } catch (prepErr) {
+        answerPrepFailed = true
+        throw prepErr
+      }
+    }
+
     return await persistCompletedAttempt(
       {
         attempt: input.attempt,
-        answers: input.answers,
+        answers: resolvedAnswers,
         lockOptions: input.lockOptions,
       },
       repos
     )
   } catch (err) {
-    const errorCode =
-      err instanceof AttemptServiceError ||
-      err instanceof DistributedLockUnavailableError ||
-      err instanceof DistributedLockLostError
+    const errorCode = answerPrepFailed
+      ? 'ANSWER_PREP_FAILED'
+      : err instanceof AttemptServiceError ||
+          err instanceof DistributedLockUnavailableError ||
+          err instanceof DistributedLockLostError
         ? err.code
         : 'PERSISTENCE_FAILED'
 
@@ -483,14 +603,22 @@ export async function tryPersistCompletedAttempt(
       notionCode: typeof e.notionCode === 'string' ? e.notionCode : undefined,
     })
 
+    const hasPreparedAnswers = Boolean(
+      repos.attemptAnswers && resolvedAnswers && resolvedAnswers.length > 0
+    )
+    const canEmbedPracticeSource = Boolean(
+      repos.attemptAnswers && !hasPreparedAnswers && input.practiceAnswerSource
+    )
+
     const saveReceiptToken =
       retryable && input.sessionSecret
         ? signAttemptSaveReceipt(
             {
               sub: input.attempt.userId,
               attempt: input.attempt,
-              ...(repos.attemptAnswers && input.answers && input.answers.length > 0
-                ? { answers: [...input.answers] }
+              ...(hasPreparedAnswers ? { answers: [...resolvedAnswers!] } : {}),
+              ...(canEmbedPracticeSource
+                ? { practiceAnswerSource: input.practiceAnswerSource }
                 : {}),
             },
             input.sessionSecret
@@ -532,10 +660,27 @@ export async function retryPersistAttemptFromReceipt(
     )
   }
 
+  let resolvedAnswers = receipt.answers
+  if (
+    repos.attemptAnswers &&
+    (!resolvedAnswers || resolvedAnswers.length === 0) &&
+    receipt.practiceAnswerSource
+  ) {
+    const questions = await repos.questions.listByExamId(receipt.practiceAnswerSource.examId, {
+      status: 'published',
+    })
+    resolvedAnswers = buildPracticeAttemptAnswerRecordsFromSelections({
+      attemptId: receipt.attempt.attemptId,
+      userId: input.userId,
+      questions,
+      selectionsByQuestionId: receipt.practiceAnswerSource.selectionsByQuestionId,
+    })
+  }
+
   return persistCompletedAttempt(
     {
       attempt: receipt.attempt,
-      answers: receipt.answers,
+      answers: resolvedAnswers,
       lockOptions: input.lockOptions,
     },
     repos

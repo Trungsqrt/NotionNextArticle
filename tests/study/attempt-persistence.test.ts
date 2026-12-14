@@ -1,5 +1,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type {
   ExamCollection,
   StudyAttemptAnswerRecord,
@@ -20,6 +22,7 @@ import {
   mapNotionPageToStudyAttemptRecord,
   mapStudyAttemptAnswerRecordToNotionProperties,
   mapStudyAttemptRecordToNotionProperties,
+  mapStudyQuestionToNotionProperties,
 } from '../../lib/study/repositories/mappers'
 import {
   AttemptServiceError,
@@ -60,6 +63,7 @@ import {
 import { clearAllStudyRateLimits } from '../../lib/study/auth/security'
 import { clearStudyContentCache } from '../../lib/study/cache/content-cache'
 import { POST as saveAttemptPost } from '../../app/api/study/attempts/save/route'
+import { POST as practiceFinishPost } from '../../app/api/study/practice/finish/route'
 import { SYNTHETIC_EXAM, SYNTHETIC_USER } from './fixtures/synthetic-study-data'
 
 const TEST_SECRET = 'study-attempt-persistence-test-secret-0123456789'
@@ -573,6 +577,184 @@ describe('Study Attempts - Database Persistence, Idempotency & Partial-Write Rec
       (err: unknown) => err instanceof AttemptServiceError && err.code === 'RECEIPT_EXPIRED'
     )
   })
+
+  it('rejects repeated Attempt ID when startedAt, completedAt, or durationSec differ while preserving legitimate idempotent retries', async () => {
+    const store = createMemoryAttemptStore()
+    const repos = createFakeRepos([EXAM_A], { [EXAM_A.examId]: buildQuestions(EXAM_A.examId, 4) }, store)
+
+    const original: StudyAttemptRecord = {
+      attemptId: 'att-immutable-ts-001',
+      userId: 'usr-alice',
+      examId: EXAM_A.examId,
+      mode: 'practice',
+      startedAt: '2026-06-01T09:00:00.000Z',
+      completedAt: '2026-06-01T09:04:00.000Z',
+      durationSec: 240,
+      totalQuestions: 4,
+      answeredQuestions: 4,
+      correctAnswers: 3,
+      incorrectAnswers: 1,
+      skippedQuestions: 0,
+      scorePercent: 75,
+    }
+
+    const first = await persistCompletedAttempt({ attempt: original }, repos)
+    assert.equal(first.status, 'saved')
+    assert.equal(first.duplicate, false)
+    assert.equal(store.attemptCreateCalls, 1)
+
+    // Equivalent ISO instant (+00:00 vs Z) is a legitimate idempotent retry
+    const equivRetry = await persistCompletedAttempt(
+      {
+        attempt: {
+          ...original,
+          startedAt: '2026-06-01T09:00:00.000+00:00',
+          completedAt: '2026-06-01T09:04:00.000+00:00',
+        },
+      },
+      repos
+    )
+    assert.equal(equivRetry.status, 'saved')
+    assert.equal(equivRetry.duplicate, true)
+    assert.equal(store.attemptCreateCalls, 1)
+
+    // Changed startedAt -> 409 ATTEMPT_ID_CONFLICT
+    await assert.rejects(
+      () =>
+        persistCompletedAttempt(
+          { attempt: { ...original, startedAt: '2026-06-01T09:00:05.000Z' } },
+          repos
+        ),
+      (err: unknown) =>
+        err instanceof AttemptServiceError &&
+        err.code === 'ATTEMPT_ID_CONFLICT' &&
+        err.status === 409
+    )
+
+    // Changed completedAt -> 409 ATTEMPT_ID_CONFLICT
+    await assert.rejects(
+      () =>
+        persistCompletedAttempt(
+          { attempt: { ...original, completedAt: '2026-06-01T09:05:00.000Z' } },
+          repos
+        ),
+      (err: unknown) =>
+        err instanceof AttemptServiceError &&
+        err.code === 'ATTEMPT_ID_CONFLICT' &&
+        err.status === 409
+    )
+
+    // Changed durationSec -> 409 ATTEMPT_ID_CONFLICT
+    await assert.rejects(
+      () =>
+        persistCompletedAttempt(
+          { attempt: { ...original, durationSec: 241 } },
+          repos
+        ),
+      (err: unknown) =>
+        err instanceof AttemptServiceError &&
+        err.code === 'ATTEMPT_ID_CONFLICT' &&
+        err.status === 409
+    )
+
+    assert.equal(store.attemptCreateCalls, 1)
+    assert.deepEqual(store.attempts.get('att-immutable-ts-001'), original)
+  })
+
+  it('reports answersPersisted=false when optional Study Attempt Answers DB is not configured and recovers cleanly when optional answer prep fails', async () => {
+    const questions = buildQuestions(EXAM_A.examId, 3)
+
+    // 1. Summary-only persistence (attemptAnswers undefined)
+    const summaryOnlyStore = createMemoryAttemptStore()
+    const summaryOnlyRepos = createFakeRepos([EXAM_A], { [EXAM_A.examId]: questions }, summaryOnlyStore)
+    summaryOnlyRepos.attemptAnswers = undefined
+
+    const summaryGraded = await gradePracticeSubmission(
+      {
+        userId: 'usr-alice',
+        examId: EXAM_A.examId,
+        answers: {
+          [questions[0].questionId]: ['A'],
+          [questions[1].questionId]: ['B'],
+        },
+        alreadyChecked: {},
+      },
+      summaryOnlyRepos
+    )
+    const summaryAttempt = buildPracticeAttemptRecord({
+      attemptId: 'att-summary-only-001',
+      userId: 'usr-alice',
+      startedAt: '2026-06-01T10:00:00.000Z',
+      completedAt: '2026-06-01T10:02:00.000Z',
+      submission: summaryGraded,
+    })
+
+    const savedSummaryOnly = await persistCompletedAttempt({ attempt: summaryAttempt }, summaryOnlyRepos)
+    assert.equal(savedSummaryOnly.status, 'saved')
+    assert.equal(savedSummaryOnly.answersPersisted, false)
+    assert.equal(savedSummaryOnly.answersSavedCount, 0)
+    assert.equal(summaryOnlyStore.attemptCreateCalls, 1)
+    assert.equal(summaryOnlyStore.answerCreateCalls, 0)
+
+    // 2. Answer-level persistence enabled, optional question retrieval throws during finish
+    const answerStore = createMemoryAttemptStore()
+    const answerRepos = createFakeRepos([EXAM_A], { [EXAM_A.examId]: questions }, answerStore)
+
+    const failedPrep = await tryPersistCompletedAttempt(
+      {
+        attempt: { ...summaryAttempt, attemptId: 'att-prep-fail-001' },
+        sessionSecret: TEST_SECRET,
+        practiceAnswerSource: {
+          examId: EXAM_A.examId,
+          selectionsByQuestionId: {
+            [questions[0].questionId]: ['A'],
+            [questions[1].questionId]: ['B'],
+          },
+        },
+        prepareAnswers: async () => {
+          throw new Error('Simulated transient Notion error loading questions for answers')
+        },
+      },
+      answerRepos
+    )
+
+    assert.equal(failedPrep.status, 'failed')
+    assert.equal(failedPrep.errorCode, 'ANSWER_PREP_FAILED')
+    assert.equal(failedPrep.retryable, true)
+    assert.ok(failedPrep.saveReceiptToken, 'retry receipt must be signed even when answer prep fails')
+    assert.equal(answerStore.attemptCreateCalls, 0)
+    assert.equal(answerStore.answerCreateCalls, 0)
+
+    // Retry from receipt reloads authoritative questions from Notion and persists summary + all 3 answers
+    const recovered = await retryPersistAttemptFromReceipt(
+      {
+        userId: 'usr-alice',
+        saveReceiptToken: failedPrep.saveReceiptToken!,
+        sessionSecret: TEST_SECRET,
+      },
+      answerRepos
+    )
+    assert.equal(recovered.status, 'saved')
+    assert.equal(recovered.answersPersisted, true)
+    assert.equal(recovered.answersSavedCount, 3)
+    assert.equal(answerStore.attemptCreateCalls, 1)
+    assert.equal(answerStore.answerCreateCalls, 3)
+
+    // Re-running retry produces zero duplicates
+    const recoveredAgain = await retryPersistAttemptFromReceipt(
+      {
+        userId: 'usr-alice',
+        saveReceiptToken: failedPrep.saveReceiptToken!,
+        sessionSecret: TEST_SECRET,
+      },
+      answerRepos
+    )
+    assert.equal(recoveredAgain.status, 'saved')
+    assert.equal(recoveredAgain.duplicate, true)
+    assert.equal(recoveredAgain.answersSavedCount, 3)
+    assert.equal(answerStore.attemptCreateCalls, 1)
+    assert.equal(answerStore.answerCreateCalls, 3)
+  })
 })
 
 describe('Attempt Persistence Toast Notifications & Mock Exam Auto-Submit / Retry Flow', () => {
@@ -608,6 +790,7 @@ describe('Attempt Persistence Toast Notifications & Mock Exam Auto-Submit / Retr
       attemptId: 'att-toast-1',
       completedAt: '2026-06-01T10:00:00.000Z',
       duplicate: false,
+      answersPersisted: false,
       answersSavedCount: 0,
     })
     assert.equal(okToast?.variant, 'success')
@@ -623,6 +806,7 @@ describe('Attempt Persistence Toast Notifications & Mock Exam Auto-Submit / Retr
       attemptId: 'att-toast-1',
       completedAt: '2026-06-01T10:00:00.000Z',
       duplicate: true,
+      answersPersisted: false,
       answersSavedCount: 0,
     })
     assert.equal(duplicateResp, null)
@@ -633,6 +817,7 @@ describe('Attempt Persistence Toast Notifications & Mock Exam Auto-Submit / Retr
       attemptId: 'att-toast-2',
       completedAt: '2026-06-01T10:30:00.000Z',
       duplicate: false,
+      answersPersisted: false,
       answersSavedCount: 0,
     })
     assert.equal(examToast?.variant, 'success')
@@ -953,11 +1138,18 @@ describe('Database-Backed Dashboard Data Source & Multi-Device / Multi-User Isol
 describe('Route Handler - POST /api/study/attempts/save Contract', () => {
   const envBackup: Record<string, string | undefined> = {}
   const origFetch = globalThis.fetch
+  let activeFetch: typeof fetch = origFetch
+
+  // Install a single delegate wrapper on globalThis.fetch so the cached Notion SDK
+  // client always dispatches to the current test's mock handler.
+  const delegateFetch: typeof fetch = ((input: unknown, init?: RequestInit) =>
+    activeFetch(input as Parameters<typeof fetch>[0], init)) as typeof fetch
 
   beforeEach(() => {
     clearAllStudyRateLimits()
     clearStudyUserStatusCache()
     clearStudyContentCache()
+    globalThis.fetch = delegateFetch
 
     for (const key of [
       'STUDY_SESSION_SECRET',
@@ -985,6 +1177,7 @@ describe('Route Handler - POST /api/study/attempts/save Contract', () => {
   })
 
   afterEach(() => {
+    activeFetch = origFetch
     globalThis.fetch = origFetch
     for (const [k, v] of Object.entries(envBackup)) {
       if (v === undefined) delete process.env[k]
@@ -992,6 +1185,7 @@ describe('Route Handler - POST /api/study/attempts/save Contract', () => {
     }
     clearAllStudyRateLimits()
     clearStudyUserStatusCache()
+    clearStudyContentCache()
   })
 
   it('enforces 401 unauthenticated, 403 cross-account, 400 tampered receipt, and 200 idempotent retry', async () => {
@@ -1023,7 +1217,7 @@ describe('Route Handler - POST /api/study/attempts/save Contract', () => {
     const savedAttemptPages = new Map<string, Record<string, unknown>>()
     let createCalls = 0
 
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    activeFetch = (async (input: unknown, init?: RequestInit) => {
       const url = String(input)
       const bodyStr = typeof init?.body === 'string' ? init.body : ''
       const json = (obj: unknown) =>
@@ -1259,5 +1453,434 @@ describe('Route Handler - POST /api/study/attempts/save Contract', () => {
     assert.equal(okBody2.persistence.status, 'saved')
     assert.equal(okBody2.persistence.duplicate, true)
     assert.equal(createCalls, 1)
+  })
+
+  it('returns HTTP 200 graded Practice result with retryable persistence when optional answer question lookup fails, and succeeds without duplicates on retry', async () => {
+    process.env.STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID = '50000000-0000-4000-8000-000000000007'
+    clearStudyContentCache()
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const cookieName = getStudySessionCookieName()
+    const aliceToken = signSessionToken(
+      {
+        sub: SYNTHETIC_USER.userId,
+        usr: SYNTHETIC_USER.username,
+        role: 'student',
+        cv: 1,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      },
+      TEST_SECRET
+    )
+
+    const questions = buildQuestions(EXAM_A.examId, 2)
+    let questionQueryCount = 0
+    let attemptCreateCalls = 0
+    let answerCreateCalls = 0
+    const savedAttempts = new Map<string, Record<string, unknown>>()
+    const savedAnswers = new Map<string, Record<string, unknown>>()
+
+    activeFetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const bodyStr = typeof init?.body === 'string' ? init.body : ''
+      const json = (obj: unknown) =>
+        new Response(JSON.stringify(obj), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+
+      // Database -> Data Source mappings
+      const dbMap: Record<string, string> = {
+        '000000000001': '50000000-0000-4000-8000-000000000091',
+        '000000000002': '50000000-0000-4000-8000-000000000092',
+        '000000000003': '50000000-0000-4000-8000-000000000093',
+        '000000000006': '50000000-0000-4000-8000-000000000096',
+        '000000000007': '50000000-0000-4000-8000-000000000097',
+      }
+      for (const [suffix, dsId] of Object.entries(dbMap)) {
+        if (url.includes(`/databases/50000000-0000-4000-8000-${suffix}`) || url.includes(`/databases/50000000000040008000${suffix}`)) {
+          return json({ id: `50000000-0000-4000-8000-${suffix}`, data_sources: [{ id: dsId }] })
+        }
+      }
+
+      // Users DS
+      if (url.includes('000000000091')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '50000000-0000-4000-8000-000000000091',
+            object: 'data_source',
+            properties: {
+              'User ID': { type: 'title' },
+              Username: { type: 'rich_text' },
+              'Access Key Hash': { type: 'rich_text' },
+              'Hash Version': { type: 'select' },
+              Role: { type: 'select' },
+              Status: { type: 'select' },
+              'Credential Version': { type: 'number' },
+              'Created At': { type: 'date' },
+              'Updated At': { type: 'date' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-alice',
+              properties: {
+                'User ID': { type: 'title', title: [{ plain_text: SYNTHETIC_USER.userId }] },
+                Username: { type: 'rich_text', rich_text: [{ plain_text: SYNTHETIC_USER.username }] },
+                'Access Key Hash': {
+                  type: 'rich_text',
+                  rich_text: [{ plain_text: `scrypt$${'a'.repeat(32)}$${'b'.repeat(64)}` }],
+                },
+                'Hash Version': { type: 'select', select: { name: 'scrypt-v1' } },
+                Role: { type: 'select', select: { name: 'student' } },
+                Status: { type: 'select', select: { name: 'active' } },
+                'Credential Version': { type: 'number', number: 1 },
+                'Created At': { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+                'Updated At': { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+              },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      // Exams DS
+      if (url.includes('000000000092')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '50000000-0000-4000-8000-000000000092',
+            object: 'data_source',
+            properties: {
+              'Exam ID': { type: 'title' },
+              Title: { type: 'rich_text' },
+              Description: { type: 'rich_text' },
+              'Certification Category': { type: 'select' },
+              'Question Count': { type: 'number' },
+              Status: { type: 'select' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-exam-a',
+              properties: {
+                'Exam ID': { type: 'title', title: [{ plain_text: EXAM_A.examId }] },
+                Title: { type: 'rich_text', rich_text: [{ plain_text: EXAM_A.title }] },
+                Description: { type: 'rich_text', rich_text: [{ plain_text: EXAM_A.description }] },
+                'Certification Category': {
+                  type: 'select',
+                  select: { name: EXAM_A.certificationCategory },
+                },
+                'Question Count': { type: 'number', number: questions.length },
+                Status: { type: 'select', select: { name: 'published' } },
+              },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      // Questions DS: 1st query (inside gradePracticeSubmission) succeeds, then clear cache so
+      // 2nd query (inside optional prepareAnswers) hits Notion and fails, 3rd query (on retry) succeeds.
+      if (url.includes('000000000093')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '50000000-0000-4000-8000-000000000093',
+            object: 'data_source',
+            properties: {
+              'Question ID': { type: 'title' },
+              'Exam ID': { type: 'rich_text' },
+              'Question Text': { type: 'rich_text' },
+              'Question Type': { type: 'select' },
+              'Options JSON': { type: 'rich_text' },
+              'Correct Option IDs': { type: 'rich_text' },
+              Explanation: { type: 'rich_text' },
+              'Image Refs JSON': { type: 'rich_text' },
+              Topic: { type: 'select' },
+              Status: { type: 'select' },
+              'Content Version': { type: 'number' },
+              'Question Order': { type: 'number' },
+            },
+          })
+        }
+        questionQueryCount += 1
+        if (questionQueryCount === 2) {
+          return new Response(
+            JSON.stringify({ code: 'validation_error', message: 'Simulated question lookup error' }),
+            {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
+        }
+        return json({
+          results: questions.map((q, idx) => {
+            const raw = mapStudyQuestionToNotionProperties(q)
+            const normalized: Record<string, unknown> = { ...raw }
+            for (const [k, v] of Object.entries(raw)) {
+              const obj = v as { title?: Array<{ text?: { content: string } }>; rich_text?: Array<{ text?: { content: string } }> }
+              if (obj?.title) {
+                normalized[k] = {
+                  type: 'title',
+                  title: obj.title.map((t) => ({ plain_text: t.text?.content || '' })),
+                }
+              } else if (obj?.rich_text) {
+                normalized[k] = {
+                  type: 'rich_text',
+                  rich_text: obj.rich_text.map((t) => ({ plain_text: t.text?.content || '' })),
+                }
+              }
+            }
+            return { id: `pg-q-${idx + 1}`, properties: normalized }
+          }),
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      // Attempts DS
+      if (url.includes('000000000096')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '50000000-0000-4000-8000-000000000096',
+            object: 'data_source',
+            properties: {
+              [ATTEMPT_PROPS.attemptId]: { type: 'title' },
+              [ATTEMPT_PROPS.userId]: { type: 'rich_text' },
+              [ATTEMPT_PROPS.examId]: { type: 'rich_text' },
+              [ATTEMPT_PROPS.mode]: { type: 'select' },
+              [ATTEMPT_PROPS.startedAt]: { type: 'date' },
+              [ATTEMPT_PROPS.completedAt]: { type: 'date' },
+              [ATTEMPT_PROPS.durationSec]: { type: 'number' },
+              [ATTEMPT_PROPS.totalQuestions]: { type: 'number' },
+              [ATTEMPT_PROPS.answeredQuestions]: { type: 'number' },
+              [ATTEMPT_PROPS.correctAnswers]: { type: 'number' },
+              [ATTEMPT_PROPS.incorrectAnswers]: { type: 'number' },
+              [ATTEMPT_PROPS.skippedQuestions]: { type: 'number' },
+              [ATTEMPT_PROPS.scorePercent]: { type: 'number' },
+            },
+          })
+        }
+        const parsedQuery = bodyStr ? JSON.parse(bodyStr) : {}
+        const attemptIdFilter = parsedQuery?.filter?.title?.equals
+        const existing = attemptIdFilter ? savedAttempts.get(attemptIdFilter) : undefined
+        return json({ results: existing ? [existing] : [], has_more: false, next_cursor: null })
+      }
+
+      // Attempt Answers DS
+      if (url.includes('000000000097')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '50000000-0000-4000-8000-000000000097',
+            object: 'data_source',
+            properties: {
+              [ATTEMPT_ANSWER_PROPS.answerRecordId]: { type: 'title' },
+              [ATTEMPT_ANSWER_PROPS.attemptId]: { type: 'rich_text' },
+              [ATTEMPT_ANSWER_PROPS.userId]: { type: 'rich_text' },
+              [ATTEMPT_ANSWER_PROPS.questionId]: { type: 'rich_text' },
+              [ATTEMPT_ANSWER_PROPS.questionOrder]: { type: 'number' },
+              [ATTEMPT_ANSWER_PROPS.selectedOptionIdsJson]: { type: 'rich_text' },
+              [ATTEMPT_ANSWER_PROPS.correctOptionIdsJson]: { type: 'rich_text' },
+              [ATTEMPT_ANSWER_PROPS.result]: { type: 'select' },
+              [ATTEMPT_ANSWER_PROPS.contentVersion]: { type: 'number' },
+            },
+          })
+        }
+        const parsedQuery = bodyStr ? JSON.parse(bodyStr) : {}
+        const filterAttemptId = parsedQuery?.filter?.rich_text?.equals
+        const matching = [...savedAnswers.values()].filter((pg) => {
+          const props = pg.properties as Record<string, { rich_text?: Array<{ plain_text: string }> }>
+          return props[ATTEMPT_ANSWER_PROPS.attemptId]?.rich_text?.[0]?.plain_text === filterAttemptId
+        })
+        return json({ results: matching, has_more: false, next_cursor: null })
+      }
+
+      // Page creation (Attempt or Answer)
+      if (url.includes('/v1/pages') && init?.method === 'POST') {
+        const parsedCreate = JSON.parse(bodyStr)
+        const props = parsedCreate.properties as Record<string, unknown>
+        const normalized: Record<string, unknown> = { ...props }
+        for (const [k, v] of Object.entries(props)) {
+          const obj = v as { title?: Array<{ text?: { content: string } }>; rich_text?: Array<{ text?: { content: string } }> }
+          if (obj?.title) {
+            normalized[k] = {
+              type: 'title',
+              title: obj.title.map((t) => ({ plain_text: t.text?.content || '' })),
+            }
+          } else if (obj?.rich_text) {
+            normalized[k] = {
+              type: 'rich_text',
+              rich_text: obj.rich_text.map((t) => ({ plain_text: t.text?.content || '' })),
+            }
+          }
+        }
+        if (ATTEMPT_PROPS.attemptId in props && !(ATTEMPT_ANSWER_PROPS.answerRecordId in props)) {
+          attemptCreateCalls += 1
+          const idText = (normalized[ATTEMPT_PROPS.attemptId] as { title: Array<{ plain_text: string }> }).title[0].plain_text
+          const pageObj = { id: `pg-att-${attemptCreateCalls}`, properties: normalized }
+          savedAttempts.set(idText, pageObj)
+          return json(pageObj)
+        }
+        answerCreateCalls += 1
+        const ansId = (normalized[ATTEMPT_ANSWER_PROPS.answerRecordId] as { title: Array<{ plain_text: string }> }).title[0].plain_text
+        const pageObj = { id: `pg-ans-${answerCreateCalls}`, properties: normalized }
+        savedAnswers.set(ansId, pageObj)
+        return json(pageObj)
+      }
+
+      throw new Error(`Unexpected Notion request: ${init?.method || 'GET'} ${url}`)
+    }) as typeof fetch
+
+    // Simulate a cache eviction between grading and optional answer-record preparation
+    // so the 2nd listByExamId() call deterministically exercises the remote failure path.
+    const cacheStore = (
+      globalThis as unknown as {
+        __studyContentCache?: { publishedQuestionsByExam: Map<string, unknown> }
+      }
+    ).__studyContentCache
+    assert.ok(cacheStore)
+    const origMapGet = cacheStore.publishedQuestionsByExam.get.bind(
+      cacheStore.publishedQuestionsByExam
+    )
+    let forceOneCacheMiss = true
+    cacheStore.publishedQuestionsByExam.get = ((key: string) => {
+      if (forceOneCacheMiss && questionQueryCount >= 1) {
+        forceOneCacheMiss = false
+        return undefined
+      }
+      return origMapGet(key)
+    }) as typeof cacheStore.publishedQuestionsByExam.get
+
+    let finishRes: Response
+    try {
+      // 1. Finish Practice: grading succeeds, optional question lookup for answer persistence fails
+      finishRes = await practiceFinishPost(
+        new Request('http://localhost:3000/api/study/practice/finish', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            origin: 'http://localhost:3000',
+            cookie: `${cookieName}=${aliceToken}`,
+          },
+          body: JSON.stringify({
+            examId: EXAM_A.examId,
+            attemptId: 'att-finish-prep-fail-001',
+            startedAt: '2026-06-01T10:00:00.000Z',
+            expectedUserId: SYNTHETIC_USER.userId,
+            answers: {
+              [questions[0].questionId]: ['A'],
+              [questions[1].questionId]: ['B'],
+            },
+          }),
+        })
+      )
+    } finally {
+      cacheStore.publishedQuestionsByExam.get = origMapGet
+    }
+
+    assert.equal(finishRes.status, 200, 'graded Practice result MUST still return 200')
+    const finishBody = (await finishRes.json()) as {
+      correctCount: number
+      incorrectCount: number
+      accuracyPercent: number
+      attemptId: string
+      persistence: {
+        status: string
+        retryable?: boolean
+        errorCode?: string
+        saveReceiptToken?: string
+      }
+    }
+    assert.equal(finishBody.correctCount, 1)
+    assert.equal(finishBody.incorrectCount, 1)
+    assert.equal(finishBody.accuracyPercent, 50)
+    assert.equal(finishBody.attemptId, 'att-finish-prep-fail-001')
+    assert.equal(finishBody.persistence.status, 'failed')
+    assert.equal(finishBody.persistence.retryable, true)
+    assert.equal(finishBody.persistence.errorCode, 'ANSWER_PREP_FAILED')
+    assert.ok(finishBody.persistence.saveReceiptToken)
+    assert.equal(attemptCreateCalls, 0)
+    assert.equal(answerCreateCalls, 0)
+
+    // 2. Retry via POST /api/study/attempts/save recovers both summary and answer rows
+    const retryRes1 = await saveAttemptPost(
+      new Request('http://localhost:3000/api/study/attempts/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          origin: 'http://localhost:3000',
+          cookie: `${cookieName}=${aliceToken}`,
+        },
+        body: JSON.stringify({
+          saveReceiptToken: finishBody.persistence.saveReceiptToken,
+          expectedUserId: SYNTHETIC_USER.userId,
+        }),
+      })
+    )
+    assert.equal(retryRes1.status, 200)
+    const retryBody1 = (await retryRes1.json()) as {
+      persistence: {
+        status: string
+        duplicate: boolean
+        answersPersisted: boolean
+        answersSavedCount: number
+      }
+    }
+    assert.equal(retryBody1.persistence.status, 'saved')
+    assert.equal(retryBody1.persistence.duplicate, false)
+    assert.equal(retryBody1.persistence.answersPersisted, true)
+    assert.equal(retryBody1.persistence.answersSavedCount, 2)
+    assert.equal(attemptCreateCalls, 1)
+    assert.equal(answerCreateCalls, 2)
+
+    // 3. Second retry is completely idempotent (0 duplicates)
+    const retryRes2 = await saveAttemptPost(
+      new Request('http://localhost:3000/api/study/attempts/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          origin: 'http://localhost:3000',
+          cookie: `${cookieName}=${aliceToken}`,
+        },
+        body: JSON.stringify({
+          saveReceiptToken: finishBody.persistence.saveReceiptToken,
+          expectedUserId: SYNTHETIC_USER.userId,
+        }),
+      })
+    )
+    assert.equal(retryRes2.status, 200)
+    const retryBody2 = (await retryRes2.json()) as {
+      persistence: { status: string; duplicate: boolean; answersSavedCount: number }
+    }
+    assert.equal(retryBody2.persistence.status, 'saved')
+    assert.equal(retryBody2.persistence.duplicate, true)
+    assert.equal(retryBody2.persistence.answersSavedCount, 2)
+    assert.equal(attemptCreateCalls, 1)
+    assert.equal(answerCreateCalls, 2)
+  })
+})
+
+describe('Study Dashboard Storage Scope Copy Accuracy', () => {
+  it('accurately states that completed Practice and Mock Exam progress synchronizes across devices instead of remaining local-only', () => {
+    const dashboardSource = readFileSync(
+      resolve(process.cwd(), 'components/study/StudyDashboardClient.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      dashboardSource.includes('Practice progress and mock exam summaries remain stored locally'),
+      false,
+      'outdated local-only progress statement must be removed'
+    )
+    assert.ok(
+      dashboardSource.includes(
+        'Bookmarks and completed Practice and Mock Exam progress synchronize with your account across devices.'
+      ),
+      'Dashboard must accurately describe account-synced completed Practice and Mock Exam progress'
+    )
   })
 })

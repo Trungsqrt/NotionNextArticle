@@ -127,9 +127,12 @@ This guide documents the private Notion databases that back the **Private Study 
 | `Bookmarked Questions JSON` | `rich_text` | JSON array of bookmarked question IDs (`["csa-exam-01-q-001", ...]`); never stores question content or answers |
 | `Updated At` | `date` | ISO-8601 timestamp |
 
-### 2.7 `Study Attempts` (`STUDY_NOTION_ATTEMPTS_DB_ID`)
+### 2.7 `Study Attempts` (`STUDY_NOTION_ATTEMPTS_DB_ID`) — Required for Cross-Device Progress
 
-Stores one immutable record per newly completed Practice or Mock Exam attempt. Drives the synchronized cross-device Study Dashboard without storing in-progress drafts or migrating legacy LocalStorage history.
+Stores one immutable summary record per newly completed Practice or Mock Exam attempt. This table alone powers all cross-device Study Dashboard metrics without storing in-progress drafts or migrating legacy LocalStorage history.
+
+- **Summary-only persistence (default / recommended)**: Configure `STUDY_NOTION_ATTEMPTS_DB_ID` and leave `STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID` empty. Each completed attempt performs 1 summary write (`answersPersisted: false`, `answersSavedCount: 0`). Current-session Result Review continues to render from the server-graded response in memory.
+- **Answer-level persistence (optional)**: Also configure `STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID` (Section 2.8) if you want per-question answer rows persisted in Notion alongside each summary record.
 
 | Property Name | Notion Type | Notes |
 |---|---|---|
@@ -149,7 +152,7 @@ Stores one immutable record per newly completed Practice or Mock Exam attempt. D
 
 ### 2.8 `Study Attempt Answers` (`STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID` — Optional)
 
-Optional table for storing per-question answer snapshots alongside `Study Attempts`. Leave `STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID` empty to persist only the single summary record per completed attempt (recommended on Notion Free/Plus to stay well within Notion's 3 req/s rate limit during 60-question exams). When configured, partial writes are automatically recovered by writing only missing answer rows on retry.
+Optional table for storing per-question answer records alongside `Study Attempts`. Leave `STUDY_NOTION_ATTEMPT_ANSWERS_DB_ID` empty for summary-only persistence (recommended on Notion Free/Plus to stay well within Notion's 3 req/s rate limit during 60-question exams; the Study Dashboard does not query this table). When enabled, failures during optional question lookup or answer-row writes never discard the graded result: a signed retry receipt is returned so retrying recovers only missing rows without creating duplicates.
 
 | Property Name | Notion Type | Notes |
 |---|---|---|

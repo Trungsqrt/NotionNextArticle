@@ -67,9 +67,11 @@ export async function POST(request: Request) {
     )
   }
 
+  let repos
+  let summary
   try {
-    const repos = createNotionStudyRepositories()
-    const summary = await gradePracticeSubmission(
+    repos = createNotionStudyRepositories()
+    summary = await gradePracticeSubmission(
       {
         userId: guard.user.userId,
         examId: parsed.data.examId,
@@ -78,59 +80,6 @@ export async function POST(request: Request) {
         alreadyChecked: parsed.data.alreadyChecked,
       },
       repos
-    )
-
-    const completedAt = new Date().toISOString()
-    const attempt = buildPracticeAttemptRecord({
-      attemptId: parsed.data.attemptId,
-      userId: guard.user.userId,
-      startedAt: parsed.data.startedAt,
-      completedAt,
-      submission: summary,
-    })
-
-    let answerRecords
-    if (repos.attemptAnswers) {
-      const questions = await repos.questions.listByExamId(summary.examId, { status: 'published' })
-      const checkedSelections: Record<string, string[]> = {}
-      if (parsed.data.alreadyChecked) {
-        for (const [qId, ref] of Object.entries(parsed.data.alreadyChecked)) {
-          checkedSelections[qId] = ref.selectedOptionIds
-        }
-      }
-      answerRecords = buildPracticeAttemptAnswerRecords({
-        attemptId: attempt.attemptId,
-        userId: guard.user.userId,
-        questions,
-        submission: summary,
-        alreadyCheckedSelections: checkedSelections,
-      })
-    }
-
-    let sessionSecret: string | undefined
-    try {
-      sessionSecret = getStudyAuthConfig().sessionSecret
-    } catch {
-      sessionSecret = undefined
-    }
-
-    const persistence = await tryPersistCompletedAttempt(
-      {
-        attempt,
-        answers: answerRecords,
-        sessionSecret,
-      },
-      repos
-    )
-
-    return NextResponse.json(
-      {
-        ...summary,
-        userId: guard.user.userId,
-        attemptId: attempt.attemptId,
-        persistence,
-      },
-      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
     )
   } catch (err) {
     if (err instanceof PracticeServiceError) {
@@ -144,4 +93,71 @@ export async function POST(request: Request) {
       { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
     )
   }
+
+  // Once grading succeeds, always return the graded result even if optional
+  // answer preparation or database persistence encounters an error.
+  const completedAt = new Date().toISOString()
+  const attempt = buildPracticeAttemptRecord({
+    attemptId: parsed.data.attemptId,
+    userId: guard.user.userId,
+    startedAt: parsed.data.startedAt,
+    completedAt,
+    submission: summary,
+  })
+
+  const checkedSelections: Record<string, string[]> = {}
+  if (parsed.data.alreadyChecked) {
+    for (const [qId, ref] of Object.entries(parsed.data.alreadyChecked)) {
+      checkedSelections[qId] = [...ref.selectedOptionIds]
+    }
+  }
+  const verifiedSelectionsByQuestionId: Record<string, string[]> = { ...checkedSelections }
+  for (const [qId, gradedItem] of Object.entries(summary.results)) {
+    verifiedSelectionsByQuestionId[qId] = [...gradedItem.selectedOptionIds]
+  }
+
+  let sessionSecret: string | undefined
+  try {
+    sessionSecret = getStudyAuthConfig().sessionSecret
+  } catch {
+    sessionSecret = undefined
+  }
+
+  const persistence = await tryPersistCompletedAttempt(
+    {
+      attempt,
+      sessionSecret,
+      practiceAnswerSource: repos.attemptAnswers
+        ? {
+            examId: summary.examId,
+            selectionsByQuestionId: verifiedSelectionsByQuestionId,
+          }
+        : undefined,
+      prepareAnswers: repos.attemptAnswers
+        ? async () => {
+            const questions = await repos.questions.listByExamId(summary.examId, {
+              status: 'published',
+            })
+            return buildPracticeAttemptAnswerRecords({
+              attemptId: attempt.attemptId,
+              userId: guard.user.userId,
+              questions,
+              submission: summary,
+              alreadyCheckedSelections: checkedSelections,
+            })
+          }
+        : undefined,
+    },
+    repos
+  )
+
+  return NextResponse.json(
+    {
+      ...summary,
+      userId: guard.user.userId,
+      attemptId: attempt.attemptId,
+      persistence,
+    },
+    { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+  )
 }

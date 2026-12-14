@@ -398,7 +398,7 @@ export default function StudyDashboardClient({
 
       {/* ── Sync & Storage Scope Note ── */}
       <p className="text-[0.76rem] text-ink-400 dark:text-sage-500 m-0 pt-2 border-t border-rice-paper-400/50 dark:border-tea-slate-50/35">
-        Bookmarks synchronize with your account through Notion across devices. Practice progress and mock exam summaries remain stored locally in this browser.
+        Bookmarks and completed Practice and Mock Exam progress synchronize with your account across devices. Unfinished attempts stay in memory until submitted.
       </p>
     </div>
   )
