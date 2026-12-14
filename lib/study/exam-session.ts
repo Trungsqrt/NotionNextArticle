@@ -14,6 +14,14 @@
  */
 
 import type { GradedExamResult, StartedExamSession } from './services/exam-service'
+import type { AttemptPersistenceResult } from './services/attempt-service'
+
+function generateMockExamAttemptId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `exam-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 export const MOCK_EXAM_AUTH_RECOVERY_MESSAGE =
   'Your login session is no longer valid. Please sign in again in a new tab, then return here and retry. Do not refresh this page or your current attempt will be lost.'
@@ -184,6 +192,8 @@ export interface MockExamControllerState {
   canRetrySubmit: boolean
   deadlineReached: boolean
   storageWarning: boolean
+  attemptPersistence: AttemptPersistenceResult | null
+  retryingAttemptSave: boolean
   currentIdx: number
   answers: Record<string, string[]>
   flagged: Record<string, boolean>
@@ -216,6 +226,7 @@ export interface MockExamController {
   startExam: () => Promise<void>
   submitExam: () => Promise<void>
   retrySaveResult: () => boolean
+  retryAttemptSave: () => Promise<boolean>
   syncClock: () => MockExamClockSyncResult
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   toggleFlag: (questionId: string) => void
@@ -236,6 +247,8 @@ function createInitialState(): MockExamControllerState {
     canRetrySubmit: false,
     deadlineReached: false,
     storageWarning: false,
+    attemptPersistence: null,
+    retryingAttemptSave: false,
     currentIdx: 0,
     answers: {},
     flagged: {},
@@ -265,9 +278,11 @@ export function createMockExamController(
 
   let state: MockExamControllerState = createInitialState()
   let sessionSeq = 0
+  let activeAttemptId = generateMockExamAttemptId()
   let startAbort: AbortController | null = null
   let submitAbort: AbortController | null = null
   let submitInFlight = false
+  let retryAttemptInFlight = false
   let autoSubmittedSeq: number | null = null
   let disposed = false
 
@@ -304,6 +319,7 @@ export function createMockExamController(
         body: JSON.stringify({
           examToken: activeSession.examToken,
           answers: answersSnapshot,
+          attemptId: activeAttemptId,
           ...(expectedUserId ? { expectedUserId } : {}),
         }),
         signal: controller.signal,
@@ -326,7 +342,11 @@ export function createMockExamController(
         return
       }
 
-      const graded = (await res.json()) as GradedExamResult & { userId?: string }
+      const graded = (await res.json()) as GradedExamResult & {
+        userId?: string
+        attemptId?: string
+        persistence?: AttemptPersistenceResult
+      }
       if (disposed || controller.signal.aborted || seqAtSubmit !== sessionSeq) return
 
       // Defensive cross-account guard: never accept or persist another account's result
@@ -349,10 +369,12 @@ export function createMockExamController(
         }
       }
 
-      // Never discard a server-graded result when local persistence fails
+      // Never discard a server-graded result when persistence fails
       updateState({
         result: graded,
         storageWarning: !persisted,
+        attemptPersistence: graded.persistence ?? null,
+        retryingAttemptSave: false,
         error: '',
         submitErrorCode: null,
         canRetrySubmit: false,
@@ -429,7 +451,9 @@ export function createMockExamController(
     startAbort?.abort()
     submitAbort?.abort()
     submitInFlight = false
+    retryAttemptInFlight = false
     autoSubmittedSeq = null
+    activeAttemptId = generateMockExamAttemptId()
 
     const controller = new AbortController()
     startAbort = controller
@@ -447,6 +471,8 @@ export function createMockExamController(
       canRetrySubmit: false,
       deadlineReached: false,
       storageWarning: false,
+      attemptPersistence: null,
+      retryingAttemptSave: false,
       currentIdx: 0,
       answers: {},
       flagged: {},
@@ -611,12 +637,102 @@ export function createMockExamController(
     return persisted
   }
 
+  async function retryAttemptSave(): Promise<boolean> {
+    if (disposed || !state.result || retryAttemptInFlight) return false
+    const current = state.attemptPersistence
+    if (!current) return false
+    if (current.status === 'saved') return true
+    const token = current.saveReceiptToken
+    if (!token) return false
+
+    const seqAtRetry = sessionSeq
+    const attemptId = current.attemptId || activeAttemptId
+    retryAttemptInFlight = true
+    updateState({ retryingAttemptSave: true })
+
+    try {
+      const res = await fetchImpl('/api/study/attempts/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saveReceiptToken: token,
+          ...(expectedUserId ? { expectedUserId } : {}),
+        }),
+      })
+
+      if (disposed || seqAtRetry !== sessionSeq) return false
+
+      let body: {
+        persistence?: AttemptPersistenceResult
+        code?: string
+        error?: string
+      } | null = null
+      try {
+        body = (await res.json()) as {
+          persistence?: AttemptPersistenceResult
+          code?: string
+          error?: string
+        }
+      } catch {
+        body = null
+      }
+
+      if (res.ok && body?.persistence?.status === 'saved') {
+        updateState({
+          attemptPersistence: body.persistence,
+          retryingAttemptSave: false,
+        })
+        return true
+      }
+
+      const failedPersistence =
+        body?.persistence?.status === 'failed' ? body.persistence : null
+      const retryable =
+        failedPersistence?.retryable ??
+        (res.status !== 400 && res.status !== 403 && res.status !== 409)
+      updateState({
+        attemptPersistence: {
+          status: 'failed',
+          attemptId,
+          completedAt: failedPersistence?.completedAt || current.completedAt,
+          errorCode: failedPersistence?.errorCode || body?.code || 'PERSISTENCE_FAILED',
+          retryable,
+          saveReceiptToken: retryable ? token : undefined,
+        },
+        retryingAttemptSave: false,
+      })
+      return false
+    } catch {
+      if (disposed || seqAtRetry !== sessionSeq) return false
+      updateState({
+        attemptPersistence: {
+          status: 'failed',
+          attemptId,
+          completedAt: current.completedAt,
+          errorCode: 'NETWORK_ERROR',
+          retryable: true,
+          saveReceiptToken: token,
+        },
+        retryingAttemptSave: false,
+      })
+      return false
+    } finally {
+      if (seqAtRetry === sessionSeq) {
+        retryAttemptInFlight = false
+        if (state.retryingAttemptSave) {
+          updateState({ retryingAttemptSave: false })
+        }
+      }
+    }
+  }
+
   function dispose(): void {
     disposed = true
     startAbort?.abort()
     submitAbort?.abort()
     sessionSeq += 1
     submitInFlight = false
+    retryAttemptInFlight = false
   }
 
   return {
@@ -624,6 +740,7 @@ export function createMockExamController(
     startExam,
     submitExam,
     retrySaveResult,
+    retryAttemptSave,
     syncClock,
     toggleOption,
     toggleFlag,

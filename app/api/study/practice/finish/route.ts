@@ -6,8 +6,14 @@ import {
   getClientIp,
   checkApiRateLimit,
 } from '../../../../../lib/study/auth/security'
+import { getStudyAuthConfig } from '../../../../../lib/study/config'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
-import { stableIdSchema } from '../../../../../lib/study/schemas'
+import { isoDateTimeSchema, stableIdSchema } from '../../../../../lib/study/schemas'
+import {
+  buildPracticeAttemptAnswerRecords,
+  buildPracticeAttemptRecord,
+  tryPersistCompletedAttempt,
+} from '../../../../../lib/study/services/attempt-service'
 import {
   PracticeServiceError,
   gradePracticeSubmission,
@@ -22,6 +28,8 @@ const checkedRefSchema = z.object({
 
 const finishBodySchema = z.object({
   examId: stableIdSchema,
+  attemptId: stableIdSchema.optional(),
+  startedAt: isoDateTimeSchema.optional(),
   expectedUserId: stableIdSchema.optional(),
   answers: z
     .record(z.string(), z.array(z.string().trim().min(1).max(16)).max(10))
@@ -71,8 +79,57 @@ export async function POST(request: Request) {
       },
       repos
     )
+
+    const completedAt = new Date().toISOString()
+    const attempt = buildPracticeAttemptRecord({
+      attemptId: parsed.data.attemptId,
+      userId: guard.user.userId,
+      startedAt: parsed.data.startedAt,
+      completedAt,
+      submission: summary,
+    })
+
+    let answerRecords
+    if (repos.attemptAnswers) {
+      const questions = await repos.questions.listByExamId(summary.examId, { status: 'published' })
+      const checkedSelections: Record<string, string[]> = {}
+      if (parsed.data.alreadyChecked) {
+        for (const [qId, ref] of Object.entries(parsed.data.alreadyChecked)) {
+          checkedSelections[qId] = ref.selectedOptionIds
+        }
+      }
+      answerRecords = buildPracticeAttemptAnswerRecords({
+        attemptId: attempt.attemptId,
+        userId: guard.user.userId,
+        questions,
+        submission: summary,
+        alreadyCheckedSelections: checkedSelections,
+      })
+    }
+
+    let sessionSecret: string | undefined
+    try {
+      sessionSecret = getStudyAuthConfig().sessionSecret
+    } catch {
+      sessionSecret = undefined
+    }
+
+    const persistence = await tryPersistCompletedAttempt(
+      {
+        attempt,
+        answers: answerRecords,
+        sessionSecret,
+      },
+      repos
+    )
+
     return NextResponse.json(
-      { ...summary, userId: guard.user.userId },
+      {
+        ...summary,
+        userId: guard.user.userId,
+        attemptId: attempt.attemptId,
+        persistence,
+      },
       { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
     )
   } catch (err) {

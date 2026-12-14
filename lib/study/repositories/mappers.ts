@@ -13,6 +13,8 @@ import type {
   FsrsCardState,
   ReviewEvent,
   StudyBookmarkRecord,
+  StudyAttemptRecord,
+  StudyAttemptAnswerRecord,
 } from '../types'
 import {
   studyUserSchema,
@@ -21,8 +23,11 @@ import {
   fsrsCardStateSchema,
   reviewEventSchema,
   studyBookmarkRecordSchema,
+  studyAttemptRecordSchema,
+  studyAttemptAnswerRecordSchema,
   buildCardStateKey,
   buildBookmarkKey,
+  buildAttemptAnswerRecordId,
 } from '../schemas'
 import type { NotionPageRecord } from '../notion-client'
 import { DataIntegrityError } from './interfaces'
@@ -99,6 +104,34 @@ export const BOOKMARK_PROPS = {
   examId: 'Exam ID',
   bookmarkedQuestionsJson: 'Bookmarked Questions JSON',
   updatedAt: 'Updated At',
+} as const
+
+export const ATTEMPT_PROPS = {
+  attemptId: 'Attempt ID',
+  userId: 'User ID',
+  examId: 'Exam ID',
+  mode: 'Attempt Mode',
+  startedAt: 'Started At',
+  completedAt: 'Completed At',
+  durationSec: 'Duration',
+  totalQuestions: 'Total Questions',
+  answeredQuestions: 'Answered Questions',
+  correctAnswers: 'Correct Answers',
+  incorrectAnswers: 'Incorrect Answers',
+  skippedQuestions: 'Skipped Questions',
+  scorePercent: 'Score',
+} as const
+
+export const ATTEMPT_ANSWER_PROPS = {
+  answerRecordId: 'Answer Record ID',
+  attemptId: 'Attempt ID',
+  userId: 'User ID',
+  questionId: 'Question ID',
+  questionOrder: 'Question Order',
+  selectedOptionIdsJson: 'Selected Answer IDs',
+  correctOptionIdsJson: 'Correct Answer IDs',
+  result: 'Result',
+  contentVersion: 'Question Content Version',
 } as const
 
 // ── Notion rich_text 2,000-character chunking helpers ───────────────────────
@@ -505,5 +538,140 @@ export function mapStudyBookmarkRecordToNotionProperties(
     [BOOKMARK_PROPS.examId]: richTextProp(valid.examId),
     [BOOKMARK_PROPS.bookmarkedQuestionsJson]: richTextProp(JSON.stringify(valid.questionIds)),
     [BOOKMARK_PROPS.updatedAt]: dateProp(valid.updatedAt),
+  }
+}
+
+// ── 7. StudyAttemptRecord mappers ───────────────────────────────────────────
+
+function normalizeAttemptMode(raw: string): string {
+  const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, '_')
+  if (clean === 'practice') return 'practice'
+  if (clean === 'mock_exam' || clean === 'mockexam' || clean === 'exam') return 'mock_exam'
+  return clean
+}
+
+function formatAttemptModeSelect(mode: StudyAttemptRecord['mode']): string {
+  return mode === 'mock_exam' ? 'Mock Exam' : 'Practice'
+}
+
+export function mapNotionPageToStudyAttemptRecord(
+  page: NotionPageRecord
+): StudyAttemptRecord {
+  const props = page.properties || {}
+  const candidate = {
+    attemptId: fromChunkedRichText(props[ATTEMPT_PROPS.attemptId]).trim(),
+    userId: fromChunkedRichText(props[ATTEMPT_PROPS.userId]).trim(),
+    examId: fromChunkedRichText(props[ATTEMPT_PROPS.examId]).trim(),
+    mode: normalizeAttemptMode(readSelect(props[ATTEMPT_PROPS.mode])),
+    startedAt: readDate(props[ATTEMPT_PROPS.startedAt]) || '',
+    completedAt: readDate(props[ATTEMPT_PROPS.completedAt]) || page.created_time || '',
+    durationSec: readNumber(props[ATTEMPT_PROPS.durationSec]),
+    totalQuestions: readNumber(props[ATTEMPT_PROPS.totalQuestions]),
+    answeredQuestions: readNumber(props[ATTEMPT_PROPS.answeredQuestions]),
+    correctAnswers: readNumber(props[ATTEMPT_PROPS.correctAnswers]),
+    incorrectAnswers: readNumber(props[ATTEMPT_PROPS.incorrectAnswers]),
+    skippedQuestions: readNumber(props[ATTEMPT_PROPS.skippedQuestions]),
+    scorePercent: readNumber(props[ATTEMPT_PROPS.scorePercent]),
+  }
+
+  const parsed = studyAttemptRecordSchema.safeParse(candidate)
+  if (!parsed.success) {
+    throw new DataIntegrityError(
+      `Invalid StudyAttempt record (${page.id}): ${parsed.error.issues[0]?.message || 'schema mismatch'}`
+    )
+  }
+  return parsed.data
+}
+
+export function mapStudyAttemptRecordToNotionProperties(
+  record: StudyAttemptRecord
+): Record<string, unknown> {
+  const valid = studyAttemptRecordSchema.parse(record)
+  return {
+    [ATTEMPT_PROPS.attemptId]: titleProp(valid.attemptId),
+    [ATTEMPT_PROPS.userId]: richTextProp(valid.userId),
+    [ATTEMPT_PROPS.examId]: richTextProp(valid.examId),
+    [ATTEMPT_PROPS.mode]: selectProp(formatAttemptModeSelect(valid.mode)),
+    [ATTEMPT_PROPS.startedAt]: dateProp(valid.startedAt),
+    [ATTEMPT_PROPS.completedAt]: dateProp(valid.completedAt),
+    [ATTEMPT_PROPS.durationSec]: numberProp(valid.durationSec),
+    [ATTEMPT_PROPS.totalQuestions]: numberProp(valid.totalQuestions),
+    [ATTEMPT_PROPS.answeredQuestions]: numberProp(valid.answeredQuestions),
+    [ATTEMPT_PROPS.correctAnswers]: numberProp(valid.correctAnswers),
+    [ATTEMPT_PROPS.incorrectAnswers]: numberProp(valid.incorrectAnswers),
+    [ATTEMPT_PROPS.skippedQuestions]: numberProp(valid.skippedQuestions),
+    [ATTEMPT_PROPS.scorePercent]: numberProp(valid.scorePercent),
+  }
+}
+
+// ── 8. StudyAttemptAnswerRecord mappers ─────────────────────────────────────
+
+function formatAttemptAnswerResultSelect(result: StudyAttemptAnswerRecord['result']): string {
+  if (result === 'correct') return 'Correct'
+  if (result === 'incorrect') return 'Incorrect'
+  return 'Skipped'
+}
+
+export function mapNotionPageToStudyAttemptAnswerRecord(
+  page: NotionPageRecord
+): StudyAttemptAnswerRecord {
+  const props = page.properties || {}
+  const attemptId = fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.attemptId]).trim()
+  const questionOrder = readNumber(props[ATTEMPT_ANSWER_PROPS.questionOrder])
+  const answerRecordId =
+    fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.answerRecordId]).trim() ||
+    (attemptId && questionOrder ? buildAttemptAnswerRecordId(attemptId, questionOrder) : '')
+
+  const rawSelected = fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.selectedOptionIdsJson])
+  const selectedOptionIds = rawSelected.trim()
+    ? parseJsonProperty(rawSelected, ATTEMPT_ANSWER_PROPS.selectedOptionIdsJson, page.id)
+    : []
+
+  const rawCorrect = fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.correctOptionIdsJson])
+  const correctOptionIds = parseJsonProperty(
+    rawCorrect,
+    ATTEMPT_ANSWER_PROPS.correctOptionIdsJson,
+    page.id
+  )
+
+  const candidate = {
+    answerRecordId,
+    attemptId,
+    userId: fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.userId]).trim(),
+    questionId: fromChunkedRichText(props[ATTEMPT_ANSWER_PROPS.questionId]).trim(),
+    questionOrder,
+    selectedOptionIds,
+    correctOptionIds,
+    result: readSelect(props[ATTEMPT_ANSWER_PROPS.result]).trim().toLowerCase(),
+    contentVersion: readNumber(props[ATTEMPT_ANSWER_PROPS.contentVersion]) ?? 1,
+  }
+
+  const parsed = studyAttemptAnswerRecordSchema.safeParse(candidate)
+  if (!parsed.success) {
+    throw new DataIntegrityError(
+      `Invalid StudyAttemptAnswer record (${page.id}): ${parsed.error.issues[0]?.message || 'schema mismatch'}`
+    )
+  }
+  return parsed.data
+}
+
+export function mapStudyAttemptAnswerRecordToNotionProperties(
+  record: StudyAttemptAnswerRecord
+): Record<string, unknown> {
+  const valid = studyAttemptAnswerRecordSchema.parse(record)
+  return {
+    [ATTEMPT_ANSWER_PROPS.answerRecordId]: titleProp(valid.answerRecordId),
+    [ATTEMPT_ANSWER_PROPS.attemptId]: richTextProp(valid.attemptId),
+    [ATTEMPT_ANSWER_PROPS.userId]: richTextProp(valid.userId),
+    [ATTEMPT_ANSWER_PROPS.questionId]: richTextProp(valid.questionId),
+    [ATTEMPT_ANSWER_PROPS.questionOrder]: numberProp(valid.questionOrder),
+    [ATTEMPT_ANSWER_PROPS.selectedOptionIdsJson]: richTextProp(
+      JSON.stringify(valid.selectedOptionIds)
+    ),
+    [ATTEMPT_ANSWER_PROPS.correctOptionIdsJson]: richTextProp(
+      JSON.stringify(valid.correctOptionIds)
+    ),
+    [ATTEMPT_ANSWER_PROPS.result]: selectProp(formatAttemptAnswerResultSelect(valid.result)),
+    [ATTEMPT_ANSWER_PROPS.contentVersion]: numberProp(valid.contentVersion),
   }
 }

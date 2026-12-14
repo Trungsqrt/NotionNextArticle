@@ -1,11 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { StudyDashboardCatalog } from '../../lib/study/services/dashboard-service'
-import {
-  computeDashboardOverview,
-  type MockExamCollectionStatus,
-  type PracticeCollectionStatus,
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { StudyDashboardOverviewResponse } from '../../lib/study/services/dashboard-service'
+import { consumeStudyDashboardStale } from '../../lib/study/attempt-toast'
+import type {
+  MockExamCollectionStatus,
+  PracticeCollectionStatus,
 } from '../../lib/study/local-progress'
 import { StudyLink } from './StudyNavigationContext'
 import { StudyDashboardSkeleton, ZenPendingDot } from './StudySkeletons'
@@ -96,31 +96,37 @@ function examStatusBadge(status: MockExamCollectionStatus): {
 }
 
 export default function StudyDashboardClient({
-  userId,
-  initialCatalog,
+  initialOverview,
 }: {
-  userId: string
-  initialCatalog: StudyDashboardCatalog | null
+  initialOverview: StudyDashboardOverviewResponse | null
 }) {
-  const [catalog, setCatalog] = useState<StudyDashboardCatalog | null>(initialCatalog)
+  const [overview, setOverview] = useState<StudyDashboardOverviewResponse | null>(initialOverview)
   const [status, setStatus] = useState<DashboardStatus>(
-    initialCatalog ? 'loaded' : 'loading'
+    initialOverview ? 'loaded' : 'loading'
   )
   const [error, setError] = useState('')
-  const [storageReady, setStorageReady] = useState(false)
-  const [storageVersion, setStorageVersion] = useState(0)
 
-  const catalogRef = useRef<StudyDashboardCatalog | null>(initialCatalog)
+  const overviewRef = useRef<StudyDashboardOverviewResponse | null>(initialOverview)
   const abortRef = useRef<AbortController | null>(null)
   const seqRef = useRef(0)
 
-  const loadCatalog = useCallback(async () => {
+  // Keep client state synchronized when dynamic SSR delivers fresh database progress
+  useEffect(() => {
+    if (initialOverview) {
+      overviewRef.current = initialOverview
+      setOverview(initialOverview)
+      setStatus('loaded')
+      setError('')
+    }
+  }, [initialOverview])
+
+  const loadOverview = useCallback(async () => {
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     const seq = ++seqRef.current
 
-    setStatus(catalogRef.current ? 'refreshing' : 'loading')
+    setStatus(overviewRef.current ? 'refreshing' : 'loading')
     setError('')
 
     try {
@@ -131,58 +137,35 @@ export default function StudyDashboardClient({
       if (!res.ok) {
         throw new Error('Unable to load your exam collections.')
       }
-      const json = (await res.json()) as StudyDashboardCatalog
+      const json = (await res.json()) as StudyDashboardOverviewResponse
       if (seq !== seqRef.current) return
-      catalogRef.current = json
-      setCatalog(json)
+      overviewRef.current = json
+      setOverview(json)
       setStatus('loaded')
     } catch (err) {
       if (controller.signal.aborted || seq !== seqRef.current) return
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.')
-      setStatus(catalogRef.current ? 'loaded' : 'error')
+      setStatus(overviewRef.current ? 'loaded' : 'error')
     }
   }, [])
 
-  // Hydrate browser-local progress after mount and listen for cross-tab storage updates
+  // Fetch database overview on client if SSR initial load failed or a newly
+  // persisted attempt invalidated the client router cache since the last visit.
   useEffect(() => {
-    setStorageReady(true)
-    function onStorage() {
-      setStorageVersion((v) => v + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-
-  // Fetch catalog only if SSR initial load failed
-  useEffect(() => {
-    if (!initialCatalog) {
-      loadCatalog()
+    if (!initialOverview || consumeStudyDashboardStale()) {
+      void loadOverview()
     }
     return () => {
       abortRef.current?.abort()
       seqRef.current += 1
     }
-  }, [initialCatalog, loadCatalog])
+  }, [initialOverview, loadOverview])
 
-  const overview = useMemo(() => {
-    if (!catalog) return null
-    // Reference storageVersion so cross-tab updates recompute cleanly
-    void storageVersion
-    if (!storageReady) {
-      return computeDashboardOverview(userId, catalog.exams, null, {
-        includeUnfinishedAttempts: false,
-      })
-    }
-    return computeDashboardOverview(userId, catalog.exams, undefined, {
-      includeUnfinishedAttempts: false,
-    })
-  }, [catalog, userId, storageReady, storageVersion])
-
-  if (status === 'loading' && !catalog) {
+  if (status === 'loading' && !overview) {
     return <StudyDashboardSkeleton />
   }
 
-  if ((status === 'error' || !catalog || !overview) && !catalog) {
+  if ((status === 'error' || !overview) && !overview) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 animate-study-feedback">
         <div
@@ -192,7 +175,7 @@ export default function StudyDashboardClient({
           <span>{error || 'Dashboard data is currently unavailable.'}</span>
           <button
             type="button"
-            onClick={loadCatalog}
+            onClick={loadOverview}
             className="self-start sm:self-auto px-4 py-2 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none shrink-0"
           >
             Try Again
@@ -256,7 +239,7 @@ export default function StudyDashboardClient({
           <span>{error}</span>
           <button
             type="button"
-            onClick={loadCatalog}
+            onClick={loadOverview}
             disabled={isRefreshing}
             className="px-3 py-1 rounded-zen text-xs font-medium bg-rice-paper-50 dark:bg-tea-slate-200 text-ink-700 dark:text-sage-100 border border-earth-rust/40 dark:border-rose-400/40 disabled:opacity-50 shrink-0"
           >

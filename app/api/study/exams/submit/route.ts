@@ -10,6 +10,11 @@ import { getStudyAuthConfig } from '../../../../../lib/study/config'
 import { createNotionStudyRepositories, DataIntegrityError } from '../../../../../lib/study/repositories'
 import { stableIdSchema } from '../../../../../lib/study/schemas'
 import {
+  buildMockExamAttemptAnswerRecords,
+  buildMockExamAttemptRecord,
+  tryPersistCompletedAttempt,
+} from '../../../../../lib/study/services/attempt-service'
+import {
   ExamSubmissionError,
   submitExamSession,
 } from '../../../../../lib/study/services/exam-service'
@@ -20,6 +25,7 @@ const submitBodySchema = z.object({
   examToken: z.string().min(20).max(20000),
   answers: z.record(z.string(), z.array(z.string().trim().min(1).max(16)).max(10)),
   expectedUserId: stableIdSchema.optional(),
+  attemptId: stableIdSchema.optional(),
 })
 
 export async function POST(request: Request) {
@@ -69,8 +75,36 @@ export async function POST(request: Request) {
       },
       repos
     )
+
+    const attempt = buildMockExamAttemptRecord({
+      attemptId: parsed.data.attemptId,
+      userId: guard.user.userId,
+      graded,
+    })
+    const answerRecords = repos.attemptAnswers
+      ? buildMockExamAttemptAnswerRecords({
+          attemptId: attempt.attemptId,
+          userId: guard.user.userId,
+          graded,
+        })
+      : undefined
+
+    const persistence = await tryPersistCompletedAttempt(
+      {
+        attempt,
+        answers: answerRecords,
+        sessionSecret: authConfig.sessionSecret,
+      },
+      repos
+    )
+
     return NextResponse.json(
-      { ...graded, userId: guard.user.userId },
+      {
+        ...graded,
+        userId: guard.user.userId,
+        attemptId: attempt.attemptId,
+        persistence,
+      },
       { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
     )
   } catch (err) {

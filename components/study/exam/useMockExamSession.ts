@@ -6,13 +6,17 @@ import type {
   GradedExamResult,
   StartedExamSession,
 } from '../../../lib/study/services/exam-service'
-import { saveMockExamResult } from '../../../lib/study/local-progress'
 import {
   createMockExamController,
   type ExamSubmitErrorCode,
   type MockExamController,
   type MockExamControllerState,
 } from '../../../lib/study/exam-session'
+import type { AttemptPersistenceResult } from '../../../lib/study/services/attempt-service'
+import {
+  createAttemptToastTracker,
+  type StudyToastNotification,
+} from '../../../lib/study/attempt-toast'
 import { useStudyNavigation } from '../StudyNavigationContext'
 
 const LEAVE_MOCK_EXAM_WARNING =
@@ -33,6 +37,7 @@ export interface MockExamSessionState {
   canRetrySubmit: boolean
   deadlineReached: boolean
   storageWarning: boolean
+  attemptToast: StudyToastNotification | null
   confirmingRestart: boolean
   currentIdx: number
   currentQuestion: StudyQuestionPrompt | null
@@ -50,6 +55,8 @@ export interface MockExamSessionState {
   confirmRestart: () => Promise<void>
   handleSubmit: () => Promise<void>
   retrySaveResult: () => void
+  retryAttemptSave: () => Promise<void>
+  dismissAttemptToast: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
   toggleFlag: (questionId: string) => void
   selectQuestion: (index: number) => void
@@ -67,6 +74,8 @@ const INITIAL_UI_STATE: MockExamControllerState = {
   canRetrySubmit: false,
   deadlineReached: false,
   storageWarning: false,
+  attemptPersistence: null,
+  retryingAttemptSave: false,
   currentIdx: 0,
   answers: {},
   flagged: {},
@@ -87,7 +96,11 @@ export function useMockExamSession({
 }: UseMockExamSessionParams): MockExamSessionState {
   const [state, setState] = useState<MockExamControllerState>(INITIAL_UI_STATE)
   const [confirmingRestart, setConfirmingRestart] = useState(false)
+  const [attemptToast, setAttemptToast] = useState<StudyToastNotification | null>(null)
   const controllerRef = useRef<MockExamController | null>(null)
+  const toastTrackerRef = useRef(createAttemptToastTracker())
+  const lastPersistenceRef = useRef<AttemptPersistenceResult | null>(null)
+  const lastRetryingRef = useRef(false)
   const userIdRef = useRef(userId)
   userIdRef.current = userId
   const hasActiveUnfinishedAttemptRef = useRef(false)
@@ -100,10 +113,39 @@ export function useMockExamSession({
     const controller = createMockExamController({
       examId,
       expectedUserId: ownerUserId,
-      onRecordResult: (graded) =>
-        saveMockExamResult(ownerUserId, examId, graded, undefined, graded.submittedAt).persisted,
       onStateChange: (next) => {
         setState(next)
+
+        if (!next.result) {
+          if (lastPersistenceRef.current !== null || lastRetryingRef.current) {
+            lastPersistenceRef.current = null
+            lastRetryingRef.current = false
+            toastTrackerRef.current.clearActiveToast()
+            setAttemptToast(null)
+          }
+          return
+        }
+
+        if (next.attemptPersistence !== lastPersistenceRef.current) {
+          lastPersistenceRef.current = next.attemptPersistence
+          const updated = toastTrackerRef.current.reportPersistence(
+            'mock_exam',
+            next.attemptPersistence
+          )
+          setAttemptToast(updated)
+        }
+
+        if (next.retryingAttemptSave !== lastRetryingRef.current) {
+          lastRetryingRef.current = next.retryingAttemptSave
+          if (next.attemptPersistence?.attemptId) {
+            setAttemptToast(
+              toastTrackerRef.current.setRetrying(
+                next.attemptPersistence.attemptId,
+                next.retryingAttemptSave
+              )
+            )
+          }
+        }
       },
     })
     controllerRef.current = controller
@@ -210,6 +252,15 @@ export function useMockExamSession({
     controllerRef.current?.retrySaveResult()
   }, [])
 
+  const retryAttemptSave = useCallback(async () => {
+    await controllerRef.current?.retryAttemptSave()
+  }, [])
+
+  const dismissAttemptToast = useCallback(() => {
+    toastTrackerRef.current.dismiss()
+    setAttemptToast(null)
+  }, [])
+
   const toggleOption = useCallback(
     (questionId: string, optionId: string, isMulti: boolean) => {
       controllerRef.current?.toggleOption(questionId, optionId, isMulti)
@@ -251,6 +302,7 @@ export function useMockExamSession({
     canRetrySubmit: state.canRetrySubmit,
     deadlineReached: state.deadlineReached,
     storageWarning: state.storageWarning,
+    attemptToast,
     confirmingRestart,
     currentIdx: state.currentIdx,
     currentQuestion,
@@ -266,6 +318,8 @@ export function useMockExamSession({
     confirmRestart,
     handleSubmit,
     retrySaveResult,
+    retryAttemptSave,
+    dismissAttemptToast,
     toggleOption,
     toggleFlag,
     selectQuestion,
