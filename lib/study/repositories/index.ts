@@ -12,7 +12,6 @@ import type {
   ReviewEventRepository,
   StudyBookmarkRepository,
   StudyAttemptRepository,
-  StudyAttemptAnswerRepository,
 } from './interfaces'
 import { createNotionStudyUserRepository } from './user-repo'
 import { createNotionExamCollectionRepository } from './exam-repo'
@@ -20,10 +19,7 @@ import { createNotionQuestionBankRepository } from './question-repo'
 import { createNotionFsrsCardStateRepository } from './card-state-repo'
 import { createNotionReviewEventRepository } from './review-event-repo'
 import { createNotionStudyBookmarkRepository } from './bookmark-repo'
-import {
-  createNotionStudyAttemptAnswerRepository,
-  createNotionStudyAttemptRepository,
-} from './attempt-repo'
+import { createNotionStudyAttemptRepository } from './attempt-repo'
 
 export interface StudyRepositories {
   users: StudyUserRepository
@@ -33,7 +29,6 @@ export interface StudyRepositories {
   reviewEvents: ReviewEventRepository
   bookmarks?: StudyBookmarkRepository
   attempts?: StudyAttemptRepository
-  attemptAnswers?: StudyAttemptAnswerRepository
 }
 
 export function createNotionStudyRepositories(
@@ -53,14 +48,6 @@ export function createNotionStudyRepositories(
       : {}),
     ...(config.attemptsDbId
       ? { attempts: createNotionStudyAttemptRepository(client, config.attemptsDbId) }
-      : {}),
-    ...(config.attemptAnswersDbId
-      ? {
-          attemptAnswers: createNotionStudyAttemptAnswerRepository(
-            client,
-            config.attemptAnswersDbId
-          ),
-        }
       : {}),
   }
 }

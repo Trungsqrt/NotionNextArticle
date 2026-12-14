@@ -16,7 +16,6 @@ import type {
   ReviewEvent,
   StudyBookmarkRecord,
   StudyAttemptRecord,
-  StudyAttemptAnswerRecord,
 } from '../types'
 
 export class ConcurrencyConflictError extends Error {
@@ -144,17 +143,4 @@ export interface StudyAttemptRepository {
     attempt: StudyAttemptRecord,
     options?: { skipExistenceCheck?: boolean }
   ): Promise<AppendAttemptResult>
-}
-
-export interface AppendAttemptAnswerResult {
-  answer: StudyAttemptAnswerRecord
-  created: boolean
-}
-
-export interface StudyAttemptAnswerRepository {
-  listByAttemptId(attemptId: string): Promise<StudyAttemptAnswerRecord[]>
-  createIfNotExists(
-    answer: StudyAttemptAnswerRecord,
-    options?: { skipExistenceCheck?: boolean }
-  ): Promise<AppendAttemptAnswerResult>
 }

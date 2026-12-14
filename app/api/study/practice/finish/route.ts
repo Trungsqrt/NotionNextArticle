@@ -8,9 +8,8 @@ import {
 } from '../../../../../lib/study/auth/security'
 import { getStudyAuthConfig } from '../../../../../lib/study/config'
 import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
-import { isoDateTimeSchema, stableIdSchema } from '../../../../../lib/study/schemas'
+import { stableIdSchema } from '../../../../../lib/study/schemas'
 import {
-  buildPracticeAttemptAnswerRecords,
   buildPracticeAttemptRecord,
   tryPersistCompletedAttempt,
 } from '../../../../../lib/study/services/attempt-service'
@@ -29,7 +28,6 @@ const checkedRefSchema = z.object({
 const finishBodySchema = z.object({
   examId: stableIdSchema,
   attemptId: stableIdSchema.optional(),
-  startedAt: isoDateTimeSchema.optional(),
   expectedUserId: stableIdSchema.optional(),
   answers: z
     .record(z.string(), z.array(z.string().trim().min(1).max(16)).max(10))
@@ -94,27 +92,15 @@ export async function POST(request: Request) {
     )
   }
 
-  // Once grading succeeds, always return the graded result even if optional
-  // answer preparation or database persistence encounters an error.
+  // Once grading succeeds, always return the graded result even if database
+  // persistence fails, attaching a signed retry receipt preserving `completedAt`.
   const completedAt = new Date().toISOString()
   const attempt = buildPracticeAttemptRecord({
     attemptId: parsed.data.attemptId,
     userId: guard.user.userId,
-    startedAt: parsed.data.startedAt,
     completedAt,
     submission: summary,
   })
-
-  const checkedSelections: Record<string, string[]> = {}
-  if (parsed.data.alreadyChecked) {
-    for (const [qId, ref] of Object.entries(parsed.data.alreadyChecked)) {
-      checkedSelections[qId] = [...ref.selectedOptionIds]
-    }
-  }
-  const verifiedSelectionsByQuestionId: Record<string, string[]> = { ...checkedSelections }
-  for (const [qId, gradedItem] of Object.entries(summary.results)) {
-    verifiedSelectionsByQuestionId[qId] = [...gradedItem.selectedOptionIds]
-  }
 
   let sessionSecret: string | undefined
   try {
@@ -127,26 +113,6 @@ export async function POST(request: Request) {
     {
       attempt,
       sessionSecret,
-      practiceAnswerSource: repos.attemptAnswers
-        ? {
-            examId: summary.examId,
-            selectionsByQuestionId: verifiedSelectionsByQuestionId,
-          }
-        : undefined,
-      prepareAnswers: repos.attemptAnswers
-        ? async () => {
-            const questions = await repos.questions.listByExamId(summary.examId, {
-              status: 'published',
-            })
-            return buildPracticeAttemptAnswerRecords({
-              attemptId: attempt.attemptId,
-              userId: guard.user.userId,
-              questions,
-              submission: summary,
-              alreadyCheckedSelections: checkedSelections,
-            })
-          }
-        : undefined,
     },
     repos
   )

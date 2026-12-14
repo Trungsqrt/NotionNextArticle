@@ -20,7 +20,6 @@ import type {
   ReviewEvent,
   StudyBookmarkRecord,
   StudyAttemptRecord,
-  StudyAttemptAnswerRecord,
 } from './types'
 
 const STABLE_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$/
@@ -231,13 +230,7 @@ export function buildBookmarkKey(userId: string, examId: string): string {
   return `${userId.trim()}::${examId.trim()}`
 }
 
-export function buildAttemptAnswerRecordId(attemptId: string, questionOrder: number): string {
-  return `${attemptId.trim()}::${Math.max(1, Math.round(questionOrder))}`
-}
-
 export const studyAttemptModeSchema = z.enum(['practice', 'mock_exam'])
-
-export const studyAttemptAnswerResultSchema = z.enum(['correct', 'incorrect', 'skipped'])
 
 export const studyAttemptRecordSchema = z
   .object({
@@ -245,52 +238,20 @@ export const studyAttemptRecordSchema = z
     userId: stableIdSchema,
     examId: stableIdSchema,
     mode: studyAttemptModeSchema,
-    startedAt: isoDateTimeSchema,
     completedAt: isoDateTimeSchema,
-    durationSec: z.number().int().min(0).max(86400 * 7),
     totalQuestions: z.number().int().min(0).max(500),
-    answeredQuestions: z.number().int().min(0).max(500),
     correctAnswers: z.number().int().min(0).max(500),
     incorrectAnswers: z.number().int().min(0).max(500),
     skippedQuestions: z.number().int().min(0).max(500),
     scorePercent: z.number().int().min(0).max(100),
   })
   .superRefine((data, ctx) => {
-    if (data.correctAnswers + data.incorrectAnswers !== data.answeredQuestions) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['answeredQuestions'],
-        message: 'answeredQuestions must equal correctAnswers + incorrectAnswers',
-      })
-    }
-    if (data.answeredQuestions + data.skippedQuestions !== data.totalQuestions) {
+    const answeredQuestions = data.correctAnswers + data.incorrectAnswers
+    if (answeredQuestions + data.skippedQuestions !== data.totalQuestions) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['totalQuestions'],
-        message: 'totalQuestions must equal answeredQuestions + skippedQuestions',
-      })
-    }
-  })
-
-export const studyAttemptAnswerRecordSchema = z
-  .object({
-    answerRecordId: z.string().trim().min(3).max(160),
-    attemptId: stableIdSchema,
-    userId: stableIdSchema,
-    questionId: stableIdSchema,
-    questionOrder: z.number().int().min(1).max(500),
-    selectedOptionIds: z.array(z.string().trim().min(1).max(16)).max(10),
-    correctOptionIds: z.array(z.string().trim().min(1).max(16)).min(1).max(10),
-    result: studyAttemptAnswerResultSchema,
-    contentVersion: z.number().int().min(1),
-  })
-  .superRefine((data, ctx) => {
-    const expectedId = buildAttemptAnswerRecordId(data.attemptId, data.questionOrder)
-    if (data.answerRecordId !== expectedId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['answerRecordId'],
-        message: `answerRecordId must equal "${expectedId}"`,
+        message: 'totalQuestions must equal correctAnswers + incorrectAnswers + skippedQuestions',
       })
     }
   })
@@ -353,7 +314,6 @@ type ParsedFsrsCardState = z.infer<typeof fsrsCardStateSchema>
 type ParsedReviewEvent = z.infer<typeof reviewEventSchema>
 type ParsedStudyBookmarkRecord = z.infer<typeof studyBookmarkRecordSchema>
 type ParsedStudyAttemptRecord = z.infer<typeof studyAttemptRecordSchema>
-type ParsedStudyAttemptAnswerRecord = z.infer<typeof studyAttemptAnswerRecordSchema>
 
 // Compile-time structural alignment checks between Zod schemas and domain types
 const _assertUser: (u: ParsedStudyUser) => StudyUser = (u) => u
@@ -364,7 +324,6 @@ const _assertCardState: (c: ParsedFsrsCardState) => FsrsCardState = (c) => c
 const _assertReviewEvent: (r: ParsedReviewEvent) => ReviewEvent = (r) => r
 const _assertBookmark: (b: ParsedStudyBookmarkRecord) => StudyBookmarkRecord = (b) => b
 const _assertAttempt: (a: ParsedStudyAttemptRecord) => StudyAttemptRecord = (a) => a
-const _assertAttemptAnswer: (aa: ParsedStudyAttemptAnswerRecord) => StudyAttemptAnswerRecord = (aa) => aa
 void [
   _assertUser,
   _assertExam,
@@ -374,5 +333,4 @@ void [
   _assertReviewEvent,
   _assertBookmark,
   _assertAttempt,
-  _assertAttemptAnswer,
 ]

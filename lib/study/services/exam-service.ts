@@ -85,7 +85,6 @@ export interface ExamQuestionReviewItem extends GradedQuestionResult {
 
 export interface GradedExamResult {
   examId: string
-  startedAt?: string
   submittedAt: string
   totalQuestions: number
   correctCount: number
@@ -438,7 +437,6 @@ export async function submitExamSession(
 
   return {
     examId: payload.examId,
-    startedAt: new Date(payload.iat * 1000).toISOString(),
     submittedAt: new Date(nowSec * 1000).toISOString(),
     totalQuestions,
     correctCount,

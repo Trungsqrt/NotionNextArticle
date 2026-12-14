@@ -37,6 +37,7 @@ export interface ExamDashboardMetrics {
     latestScorePercent: number | null
     bestScorePercent: number | null
     latestPassed: boolean | null
+    bestPassed?: boolean | null
     attemptsCount: number
   }
 }

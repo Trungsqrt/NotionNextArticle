@@ -176,7 +176,6 @@ export function usePracticeSession({
   // Mirrors & monotonic concurrency guards preventing stale responses from
   // clobbering newer exam switches, restarts, or grading requests.
   const attemptIdRef = useRef<string>(generatePracticeAttemptId())
-  const attemptStartedAtRef = useRef<string>(new Date().toISOString())
   const pendingSaveReceiptRef = useRef<string | null>(null)
   const attemptRetryInFlightRef = useRef(false)
   const toastTrackerRef = useRef(createAttemptToastTracker())
@@ -200,7 +199,6 @@ export function usePracticeSession({
 
   const resetAttemptTracking = useCallback(() => {
     attemptIdRef.current = generatePracticeAttemptId()
-    attemptStartedAtRef.current = new Date().toISOString()
     pendingSaveReceiptRef.current = null
     attemptRetryInFlightRef.current = false
     toastTrackerRef.current.clearActiveToast()
@@ -580,7 +578,6 @@ export function usePracticeSession({
     const seq = ++gradingSeqRef.current
     const sessionAtStart = sessionVersionRef.current
     const attemptId = attemptIdRef.current
-    const startedAt = attemptStartedAtRef.current
 
     setIsFinishing(true)
     setPracticeError(null)
@@ -615,7 +612,6 @@ export function usePracticeSession({
           examId,
           expectedUserId: userId,
           attemptId,
-          startedAt,
           answers: answersToGrade,
           alreadyChecked,
         }),

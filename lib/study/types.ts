@@ -175,8 +175,6 @@ export interface StudyBookmarkRecord {
 
 export type StudyAttemptMode = 'practice' | 'mock_exam'
 
-export type StudyAttemptAnswerResult = 'correct' | 'incorrect' | 'skipped'
-
 export interface StudyAttemptRecord {
   /** Stable client/server-generated ID ensuring idempotent persistence across retries */
   attemptId: string
@@ -184,29 +182,12 @@ export interface StudyAttemptRecord {
   userId: string
   examId: string
   mode: StudyAttemptMode
-  startedAt: string
+  /** Actual ISO-8601 timestamp when the user completed/submitted the attempt */
   completedAt: string
-  /** Elapsed duration in whole seconds (>= 0) */
-  durationSec: number
   totalQuestions: number
-  answeredQuestions: number
   correctAnswers: number
   incorrectAnswers: number
   skippedQuestions: number
   /** Practice accuracy % (answered denominator) or Mock Exam score % (total denominator), 0-100 */
   scorePercent: number
-}
-
-export interface StudyAttemptAnswerRecord {
-  /** Deterministic idempotency key "${attemptId}::${questionOrder}" */
-  answerRecordId: string
-  attemptId: string
-  userId: string
-  questionId: string
-  /** 1-based position in the completed attempt */
-  questionOrder: number
-  selectedOptionIds: string[]
-  correctOptionIds: string[]
-  result: StudyAttemptAnswerResult
-  contentVersion: number
 }

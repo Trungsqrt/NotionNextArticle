@@ -190,13 +190,11 @@ export function computeDashboardOverviewFromAttempts(
     let actionLabel: ExamDashboardMetrics['practice']['actionLabel'] = 'Start Practice'
 
     if (latestPractice) {
+      const answeredQuestions = latestPractice.correctAnswers + latestPractice.incorrectAnswers
       practiceStatus = 'completed'
       checkedCount =
-        latestPractice.answeredQuestions > 0
-          ? Math.min(
-              latestPractice.answeredQuestions,
-              totalQuestions || latestPractice.answeredQuestions
-            )
+        answeredQuestions > 0
+          ? Math.min(answeredQuestions, totalQuestions || answeredQuestions)
           : 0
       accuracyPercent = latestPractice.scorePercent
       actionLabel = 'Practice Again'
@@ -219,6 +217,7 @@ export function computeDashboardOverviewFromAttempts(
     let latestScorePercent: number | null = null
     let bestScorePercent: number | null = null
     let latestPassed: boolean | null = null
+    let bestPassed: boolean | null = null
 
     if (latestMock) {
       completedMockExamCount += 1
@@ -228,6 +227,7 @@ export function computeDashboardOverviewFromAttempts(
         (max, item) => Math.max(max, item.scorePercent),
         latestMock.scorePercent
       )
+      bestPassed = bestScorePercent >= EXAM_PASS_THRESHOLD_PERCENT
       mockExamStatus = latestPassed ? 'passed' : 'not_passed'
       if (bestExamScore === null || bestScorePercent > bestExamScore) {
         bestExamScore = bestScorePercent
@@ -251,6 +251,7 @@ export function computeDashboardOverviewFromAttempts(
         latestScorePercent,
         bestScorePercent,
         latestPassed,
+        bestPassed,
         attemptsCount: mockAttempts.length,
       },
     }
