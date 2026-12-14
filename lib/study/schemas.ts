@@ -19,6 +19,7 @@ import type {
   FsrsCardState,
   ReviewEvent,
   StudyBookmarkRecord,
+  StudyAttemptRecord,
 } from './types'
 
 const STABLE_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$/
@@ -229,6 +230,32 @@ export function buildBookmarkKey(userId: string, examId: string): string {
   return `${userId.trim()}::${examId.trim()}`
 }
 
+export const studyAttemptModeSchema = z.enum(['practice', 'mock_exam'])
+
+export const studyAttemptRecordSchema = z
+  .object({
+    attemptId: stableIdSchema,
+    userId: stableIdSchema,
+    examId: stableIdSchema,
+    mode: studyAttemptModeSchema,
+    completedAt: isoDateTimeSchema,
+    totalQuestions: z.number().int().min(0).max(500),
+    correctAnswers: z.number().int().min(0).max(500),
+    incorrectAnswers: z.number().int().min(0).max(500),
+    skippedQuestions: z.number().int().min(0).max(500),
+    scorePercent: z.number().int().min(0).max(100),
+  })
+  .superRefine((data, ctx) => {
+    const answeredQuestions = data.correctAnswers + data.incorrectAnswers
+    if (answeredQuestions + data.skippedQuestions !== data.totalQuestions) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalQuestions'],
+        message: 'totalQuestions must equal correctAnswers + incorrectAnswers + skippedQuestions',
+      })
+    }
+  })
+
 export const studyBookmarkRecordSchema = z
   .object({
     bookmarkKey: z.string().trim().min(5).max(260),
@@ -286,6 +313,7 @@ type ParsedFsrsCardSnapshot = z.infer<typeof fsrsCardSnapshotSchema>
 type ParsedFsrsCardState = z.infer<typeof fsrsCardStateSchema>
 type ParsedReviewEvent = z.infer<typeof reviewEventSchema>
 type ParsedStudyBookmarkRecord = z.infer<typeof studyBookmarkRecordSchema>
+type ParsedStudyAttemptRecord = z.infer<typeof studyAttemptRecordSchema>
 
 // Compile-time structural alignment checks between Zod schemas and domain types
 const _assertUser: (u: ParsedStudyUser) => StudyUser = (u) => u
@@ -295,4 +323,14 @@ const _assertSnapshot: (s: ParsedFsrsCardSnapshot) => FsrsCardSnapshot = (s) => 
 const _assertCardState: (c: ParsedFsrsCardState) => FsrsCardState = (c) => c
 const _assertReviewEvent: (r: ParsedReviewEvent) => ReviewEvent = (r) => r
 const _assertBookmark: (b: ParsedStudyBookmarkRecord) => StudyBookmarkRecord = (b) => b
-void [_assertUser, _assertExam, _assertQuestion, _assertSnapshot, _assertCardState, _assertReviewEvent, _assertBookmark]
+const _assertAttempt: (a: ParsedStudyAttemptRecord) => StudyAttemptRecord = (a) => a
+void [
+  _assertUser,
+  _assertExam,
+  _assertQuestion,
+  _assertSnapshot,
+  _assertCardState,
+  _assertReviewEvent,
+  _assertBookmark,
+  _assertAttempt,
+]

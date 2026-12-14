@@ -172,3 +172,22 @@ export interface StudyBookmarkRecord {
   questionIds: string[]
   updatedAt: string
 }
+
+export type StudyAttemptMode = 'practice' | 'mock_exam'
+
+export interface StudyAttemptRecord {
+  /** Stable client/server-generated ID ensuring idempotent persistence across retries */
+  attemptId: string
+  /** Authenticated server-side User ID (never trusted from client input) */
+  userId: string
+  examId: string
+  mode: StudyAttemptMode
+  /** Actual ISO-8601 timestamp when the user completed/submitted the attempt */
+  completedAt: string
+  totalQuestions: number
+  correctAnswers: number
+  incorrectAnswers: number
+  skippedQuestions: number
+  /** Practice accuracy % (answered denominator) or Mock Exam score % (total denominator), 0-100 */
+  scorePercent: number
+}

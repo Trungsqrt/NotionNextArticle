@@ -6,7 +6,21 @@
  */
 
 import type { StudyRepositories } from '../repositories'
-import type { FsrsCardState, ReviewEvent, StudyQuestion, StudyRating } from '../types'
+import type {
+  FsrsCardState,
+  ReviewEvent,
+  StudyAttemptRecord,
+  StudyQuestion,
+  StudyRating,
+} from '../types'
+import { EXAM_PASS_THRESHOLD_PERCENT } from './exam-service'
+import type {
+  DashboardExamItem,
+  DashboardOverviewMetrics,
+  ExamDashboardMetrics,
+  MockExamCollectionStatus,
+  PracticeCollectionStatus,
+} from '../local-progress/dashboard'
 
 export interface UpcomingReviewBuckets {
   tomorrow: number
@@ -110,6 +124,176 @@ export interface StudyDashboardCatalogExam {
 export interface StudyDashboardCatalog {
   generatedAt: string
   exams: StudyDashboardCatalogExam[]
+}
+
+export interface StudyDashboardOverviewResponse extends DashboardOverviewMetrics {
+  generatedAt: string
+}
+
+/**
+ * Computes the exact Study Dashboard overview metrics from database-backed
+ * completed Practice and Mock Exam attempts, matching the existing Dashboard
+ * calculation definitions identically without touching LocalStorage.
+ */
+export function computeDashboardOverviewFromAttempts(
+  exams: readonly DashboardExamItem[],
+  attempts: readonly StudyAttemptRecord[],
+  expectedUserId?: string
+): DashboardOverviewMetrics {
+  const scopedAttempts = expectedUserId
+    ? attempts.filter((a) => a.userId === expectedUserId)
+    : attempts
+
+  const practiceByExam = new Map<string, StudyAttemptRecord[]>()
+  const mockExamByExam = new Map<string, StudyAttemptRecord[]>()
+
+  for (const attempt of scopedAttempts) {
+    if (attempt.mode === 'practice') {
+      const list = practiceByExam.get(attempt.examId) || []
+      list.push(attempt)
+      practiceByExam.set(attempt.examId, list)
+    } else if (attempt.mode === 'mock_exam') {
+      const list = mockExamByExam.get(attempt.examId) || []
+      list.push(attempt)
+      mockExamByExam.set(attempt.examId, list)
+    }
+  }
+
+  let completedPracticeCount = 0
+  let completedMockExamCount = 0
+  let latestPracticeAccuracy: number | null = null
+  let latestPracticeTimestampMs = -1
+  let bestExamScore: number | null = null
+
+  const pickLatest = (list: StudyAttemptRecord[]): StudyAttemptRecord | null => {
+    if (list.length === 0) return null
+    let latest = list[0]
+    let latestMs = Date.parse(latest.completedAt)
+    for (let i = 1; i < list.length; i++) {
+      const ts = Date.parse(list[i].completedAt)
+      if (!Number.isNaN(ts) && (Number.isNaN(latestMs) || ts >= latestMs)) {
+        latest = list[i]
+        latestMs = ts
+      }
+    }
+    return latest
+  }
+
+  const examMetrics: ExamDashboardMetrics[] = exams.map((exam) => {
+    const totalQuestions = exam.questionCount
+    const practiceAttempts = practiceByExam.get(exam.examId) || []
+    const latestPractice = pickLatest(practiceAttempts)
+
+    let practiceStatus: PracticeCollectionStatus = 'not_started'
+    let checkedCount = 0
+    let accuracyPercent: number | null = null
+    let actionLabel: ExamDashboardMetrics['practice']['actionLabel'] = 'Start Practice'
+
+    if (latestPractice) {
+      const answeredQuestions = latestPractice.correctAnswers + latestPractice.incorrectAnswers
+      practiceStatus = 'completed'
+      checkedCount =
+        answeredQuestions > 0
+          ? Math.min(answeredQuestions, totalQuestions || answeredQuestions)
+          : 0
+      accuracyPercent = latestPractice.scorePercent
+      actionLabel = 'Practice Again'
+      completedPracticeCount += 1
+
+      const ts = Date.parse(latestPractice.completedAt)
+      if (!Number.isNaN(ts) && ts >= latestPracticeTimestampMs) {
+        latestPracticeTimestampMs = ts
+        latestPracticeAccuracy = latestPractice.scorePercent
+      }
+    }
+
+    const progressPercent =
+      totalQuestions > 0 ? Math.min(100, Math.round((checkedCount / totalQuestions) * 100)) : 0
+
+    const mockAttempts = mockExamByExam.get(exam.examId) || []
+    const latestMock = pickLatest(mockAttempts)
+
+    let mockExamStatus: MockExamCollectionStatus = 'not_attempted'
+    let latestScorePercent: number | null = null
+    let bestScorePercent: number | null = null
+    let latestPassed: boolean | null = null
+    let bestPassed: boolean | null = null
+
+    if (latestMock) {
+      completedMockExamCount += 1
+      latestScorePercent = latestMock.scorePercent
+      latestPassed = latestMock.scorePercent >= EXAM_PASS_THRESHOLD_PERCENT
+      bestScorePercent = mockAttempts.reduce(
+        (max, item) => Math.max(max, item.scorePercent),
+        latestMock.scorePercent
+      )
+      bestPassed = bestScorePercent >= EXAM_PASS_THRESHOLD_PERCENT
+      mockExamStatus = latestPassed ? 'passed' : 'not_passed'
+      if (bestExamScore === null || bestScorePercent > bestExamScore) {
+        bestExamScore = bestScorePercent
+      }
+    }
+
+    return {
+      exam,
+      practice: {
+        status: practiceStatus,
+        checkedCount,
+        totalQuestions,
+        progressPercent,
+        accuracyPercent,
+        hasOngoingAttempt: false,
+        hasCompletedSummary: Boolean(latestPractice),
+        actionLabel,
+      },
+      mockExam: {
+        status: mockExamStatus,
+        latestScorePercent,
+        bestScorePercent,
+        latestPassed,
+        bestPassed,
+        attemptsCount: mockAttempts.length,
+      },
+    }
+  })
+
+  return {
+    totalCollections: exams.length,
+    completedPracticeCount,
+    completedMockExamCount,
+    latestPracticeAccuracy,
+    bestExamScore,
+    exams: examMetrics,
+  }
+}
+
+/**
+ * Loads the authoritative database-backed Study Dashboard overview for the
+ * authenticated user from published ExamCollections (cached) and persisted
+ * Study Attempts (scoped strictly by `userId`).
+ */
+export async function getStudyDashboardOverview(
+  userId: string,
+  repos: StudyRepositories,
+  nowIso: string = new Date().toISOString()
+): Promise<StudyDashboardOverviewResponse> {
+  const [exams, attempts] = await Promise.all([
+    repos.exams.list({ status: 'published' }),
+    repos.attempts ? repos.attempts.listByUser(userId) : Promise.resolve([]),
+  ])
+
+  const examItems: DashboardExamItem[] = exams.map((exam) => ({
+    examId: exam.examId,
+    title: exam.title,
+    certificationCategory: exam.certificationCategory,
+    questionCount: exam.questionCount,
+  }))
+
+  const metrics = computeDashboardOverviewFromAttempts(examItems, attempts, userId)
+  return {
+    generatedAt: nowIso,
+    ...metrics,
+  }
 }
 
 /**

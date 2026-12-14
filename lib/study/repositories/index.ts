@@ -11,6 +11,7 @@ import type {
   FsrsCardStateRepository,
   ReviewEventRepository,
   StudyBookmarkRepository,
+  StudyAttemptRepository,
 } from './interfaces'
 import { createNotionStudyUserRepository } from './user-repo'
 import { createNotionExamCollectionRepository } from './exam-repo'
@@ -18,6 +19,7 @@ import { createNotionQuestionBankRepository } from './question-repo'
 import { createNotionFsrsCardStateRepository } from './card-state-repo'
 import { createNotionReviewEventRepository } from './review-event-repo'
 import { createNotionStudyBookmarkRepository } from './bookmark-repo'
+import { createNotionStudyAttemptRepository } from './attempt-repo'
 
 export interface StudyRepositories {
   users: StudyUserRepository
@@ -26,6 +28,7 @@ export interface StudyRepositories {
   cardStates: FsrsCardStateRepository
   reviewEvents: ReviewEventRepository
   bookmarks?: StudyBookmarkRepository
+  attempts?: StudyAttemptRepository
 }
 
 export function createNotionStudyRepositories(
@@ -42,6 +45,9 @@ export function createNotionStudyRepositories(
     reviewEvents: createNotionReviewEventRepository(client, config.reviewEventsDbId),
     ...(config.bookmarksDbId
       ? { bookmarks: createNotionStudyBookmarkRepository(client, config.bookmarksDbId) }
+      : {}),
+    ...(config.attemptsDbId
+      ? { attempts: createNotionStudyAttemptRepository(client, config.attemptsDbId) }
       : {}),
   }
 }

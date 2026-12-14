@@ -15,6 +15,7 @@ import type {
   FsrsCardState,
   ReviewEvent,
   StudyBookmarkRecord,
+  StudyAttemptRecord,
 } from '../types'
 
 export class ConcurrencyConflictError extends Error {
@@ -124,4 +125,22 @@ export interface StudyBookmarkRepository {
   findByUserAndExam(userId: string, examId: string): Promise<StudyBookmarkRecord | null>
   listByUser(userId: string): Promise<StudyBookmarkRecord[]>
   save(record: StudyBookmarkRecord, options?: SaveBookmarkOptions): Promise<StudyBookmarkRecord>
+}
+
+export interface AppendAttemptResult {
+  attempt: StudyAttemptRecord
+  created: boolean
+}
+
+export interface StudyAttemptRepository {
+  findByAttemptId(attemptId: string): Promise<StudyAttemptRecord | null>
+  listByUser(userId: string): Promise<StudyAttemptRecord[]>
+  /**
+   * Append-only idempotent write keyed by `attemptId`. Never overwrites an
+   * existing completed attempt record.
+   */
+  createIfNotExists(
+    attempt: StudyAttemptRecord,
+    options?: { skipExistenceCheck?: boolean }
+  ): Promise<AppendAttemptResult>
 }

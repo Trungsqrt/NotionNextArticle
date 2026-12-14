@@ -22,11 +22,15 @@ import {
   shouldShowViewSummaryButton,
   type PracticeError,
 } from '../../../lib/study/practice-state'
-import { writePracticeSummary } from '../../../lib/study/local-progress'
 import type {
   BookmarkSyncSnapshot,
   BookmarkTransientFeedbackPhase,
 } from '../../../lib/study/bookmark-sync'
+import type { AttemptPersistenceResult } from '../../../lib/study/services/attempt-service'
+import {
+  createAttemptToastTracker,
+  type StudyToastNotification,
+} from '../../../lib/study/attempt-toast'
 import { useStudyNavigation } from '../StudyNavigationContext'
 import { usePracticeBookmarks } from './usePracticeBookmarks'
 import type {
@@ -44,6 +48,13 @@ const ACCOUNT_MISMATCH_MESSAGE =
 
 const LEAVE_PRACTICE_WARNING =
   'You have an unfinished practice attempt in progress. Leaving this page will discard your current attempt. Your bookmarks and completed summaries will not be affected.'
+
+function generatePracticeAttemptId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `practice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 export interface UsePracticeSessionParams {
   exams: ExamCollection[]
@@ -89,21 +100,22 @@ export interface PracticeSessionState {
   canFinishPractice: boolean
   showUnansweredPrompt: boolean
 
-  // Bookmarks, legacy import & storage warnings
+  // Bookmarks, legacy import & attempt persistence toast
   bookmarks: Record<string, boolean>
   bookmarkSync: BookmarkSyncSnapshot
   bookmarkFeedbackPhase: BookmarkTransientFeedbackPhase
   legacyImportCandidate: LegacyBookmarkImportCandidate | null
   importingLegacy: boolean
   legacyImportError: string | null
-  localStorageWarning: boolean
+  attemptToast: StudyToastNotification | null
 
   // Actions
   selectExam: (examId: string) => void
   retryLoadActiveExam: () => void
   retryError: () => void
   dismissError: () => void
-  retryLocalSave: () => void
+  retrySaveAttempt: () => Promise<void>
+  dismissAttemptToast: () => void
   selectFilter: (nextFilter: PracticeFilter) => void
   openSummary: () => void
   toggleOption: (questionId: string, optionId: string, isMulti: boolean) => void
@@ -159,20 +171,14 @@ export function usePracticeSession({
   const [hasFinishedAttempt, setHasFinishedAttempt] = useState(false)
   const [isCompleted, setIsCompleted] = useState(false)
   const [confirmingStartOver, setConfirmingStartOver] = useState(false)
-  const [localStorageWarning, setLocalStorageWarning] = useState(false)
+  const [attemptToast, setAttemptToast] = useState<StudyToastNotification | null>(null)
 
   // Mirrors & monotonic concurrency guards preventing stale responses from
   // clobbering newer exam switches, restarts, or grading requests.
-  const pendingSummarySaveRef = useRef<{
-    examId: string
-    summary: {
-      totalQuestions: number
-      completedCount: number
-      correctCount: number
-      incorrectCount: number
-      accuracyPercent: number
-    }
-  } | null>(null)
+  const attemptIdRef = useRef<string>(generatePracticeAttemptId())
+  const pendingSaveReceiptRef = useRef<string | null>(null)
+  const attemptRetryInFlightRef = useRef(false)
+  const toastTrackerRef = useRef(createAttemptToastTracker())
   const activeExamIdRef = useRef(initialExamId)
   const pendingExamIdRef = useRef<string | null>(null)
   const lastHandledParamExamIdRef = useRef(paramExamId.trim())
@@ -191,34 +197,13 @@ export function usePracticeSession({
 
   const getCurrentSessionVersion = useCallback(() => sessionVersionRef.current, [])
 
-  const reportLocalPersistenceResult = useCallback((ok: boolean) => {
-    setLocalStorageWarning((prev) => (prev === !ok ? prev : !ok))
+  const resetAttemptTracking = useCallback(() => {
+    attemptIdRef.current = generatePracticeAttemptId()
+    pendingSaveReceiptRef.current = null
+    attemptRetryInFlightRef.current = false
+    toastTrackerRef.current.clearActiveToast()
+    setAttemptToast(null)
   }, [])
-
-  const persistPracticeSummary = useCallback(
-    (
-      examId: string,
-      summaryData: {
-        totalQuestions: number
-        completedCount: number
-        correctCount: number
-        incorrectCount: number
-        accuracyPercent: number
-      }
-    ): boolean => {
-      const ok = writePracticeSummary(userId, examId, summaryData)
-      if (ok) {
-        if (pendingSummarySaveRef.current?.examId === examId) {
-          pendingSummarySaveRef.current = null
-        }
-      } else {
-        pendingSummarySaveRef.current = { examId, summary: summaryData }
-      }
-      reportLocalPersistenceResult(ok)
-      return ok
-    },
-    [userId, reportLocalPersistenceResult]
-  )
 
   const bookmarksApi = usePracticeBookmarks({
     userId,
@@ -290,6 +275,7 @@ export function usePracticeSession({
         activeExamIdRef.current = examId
         pendingExamIdRef.current = null
         payloadRef.current = data
+        resetAttemptTracking()
 
         setActiveExamId(examId)
         setPendingExamId(null)
@@ -348,7 +334,7 @@ export function usePracticeSession({
         }
       }
     },
-    [exams, initializeForExam]
+    [exams, initializeForExam, resetAttemptTracking]
   )
 
   // Initial exam load on mount + abort/cleanup on unmount
@@ -584,31 +570,6 @@ export function usePracticeSession({
     }
 
     const examId = currentPayload.exam.examId
-    const preSummary = computePracticeCompletionSummary(
-      currentPayload.questions,
-      results,
-      bookmarks,
-      selections
-    )
-
-    // Fast path: every question already has a confirmed server-checked result in this session
-    if (
-      preSummary.allGraded &&
-      preSummary.uncheckedAnsweredCount === 0 &&
-      preSummary.skippedCount === 0
-    ) {
-      persistPracticeSummary(examId, {
-        totalQuestions: preSummary.totalQuestions,
-        completedCount: preSummary.answeredCount,
-        correctCount: preSummary.correctCount,
-        incorrectCount: preSummary.incorrectCount,
-        accuracyPercent: preSummary.accuracyPercent,
-      })
-      setHasFinishedAttempt(true)
-      setIsCompleted(true)
-      setConfirmingStartOver(false)
-      return
-    }
 
     gradingLockRef.current = true
     gradingAbortRef.current?.abort()
@@ -616,6 +577,7 @@ export function usePracticeSession({
     gradingAbortRef.current = controller
     const seq = ++gradingSeqRef.current
     const sessionAtStart = sessionVersionRef.current
+    const attemptId = attemptIdRef.current
 
     setIsFinishing(true)
     setPracticeError(null)
@@ -649,6 +611,7 @@ export function usePracticeSession({
         body: JSON.stringify({
           examId,
           expectedUserId: userId,
+          attemptId,
           answers: answersToGrade,
           alreadyChecked,
         }),
@@ -691,7 +654,11 @@ export function usePracticeSession({
         )
       }
 
-      const gradedBatch = (await res.json()) as GradedPracticeSubmission & { userId?: string }
+      const gradedBatch = (await res.json()) as GradedPracticeSubmission & {
+        userId?: string
+        attemptId?: string
+        persistence?: AttemptPersistenceResult
+      }
       if (seq !== gradingSeqRef.current || sessionAtStart !== sessionVersionRef.current) return
 
       if (gradedBatch.userId !== undefined && gradedBatch.userId !== userId) {
@@ -714,13 +681,18 @@ export function usePracticeSession({
       setHasFinishedAttempt(true)
       setIsCompleted(true)
 
-      persistPracticeSummary(examId, {
-        totalQuestions: gradedBatch.totalQuestions,
-        completedCount: gradedBatch.answeredCount,
-        correctCount: gradedBatch.correctCount,
-        incorrectCount: gradedBatch.incorrectCount,
-        accuracyPercent: gradedBatch.accuracyPercent,
-      })
+      if (gradedBatch.persistence) {
+        if (gradedBatch.persistence.status === 'saved') {
+          pendingSaveReceiptRef.current = null
+        } else {
+          pendingSaveReceiptRef.current = gradedBatch.persistence.saveReceiptToken ?? null
+        }
+        const nextToast = toastTrackerRef.current.reportPersistence(
+          'practice',
+          gradedBatch.persistence
+        )
+        setAttemptToast(nextToast)
+      }
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -743,7 +715,7 @@ export function usePracticeSession({
         setIsFinishing(false)
       }
     }
-  }, [results, bookmarks, selections, checkingId, isFinishing, fetchStatus, userId, persistPracticeSummary])
+  }, [results, selections, checkingId, isFinishing, fetchStatus, userId])
 
   const retryError = useCallback(() => {
     const action = resolvePracticeRetryAction(practiceError, selections)
@@ -845,22 +817,81 @@ export function usePracticeSession({
     setCurrentIndex((i) => Math.min(filteredQuestions.length - 1, i + 1))
   }, [canGoNext, filteredQuestions.length])
 
-  const retryLocalSave = useCallback(() => {
-    const pending = pendingSummarySaveRef.current
-    if (pending && pending.examId === activeExamIdRef.current) {
-      persistPracticeSummary(pending.examId, pending.summary)
-      return
-    }
-    if (activeExamIdRef.current && hasFinishedAttempt) {
-      persistPracticeSummary(activeExamIdRef.current, {
-        totalQuestions: summary.totalQuestions,
-        completedCount: summary.answeredCount,
-        correctCount: summary.correctCount,
-        incorrectCount: summary.incorrectCount,
-        accuracyPercent: summary.accuracyPercent,
+  const retrySaveAttempt = useCallback(async () => {
+    const token = pendingSaveReceiptRef.current
+    if (!token || attemptRetryInFlightRef.current) return
+
+    const attemptId = attemptIdRef.current
+    const sessionAtStart = sessionVersionRef.current
+    attemptRetryInFlightRef.current = true
+    setAttemptToast(toastTrackerRef.current.setRetrying(attemptId, true))
+
+    try {
+      const res = await fetch('/api/study/attempts/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saveReceiptToken: token,
+          expectedUserId: userId,
+        }),
       })
+
+      if (sessionAtStart !== sessionVersionRef.current) return
+
+      const body = (await res.json().catch(() => null)) as {
+        persistence?: AttemptPersistenceResult
+        code?: string
+        error?: string
+      } | null
+
+      if (res.ok && body?.persistence?.status === 'saved') {
+        pendingSaveReceiptRef.current = null
+        setAttemptToast(toastTrackerRef.current.reportPersistence('practice', body.persistence))
+        return
+      }
+
+      const failedPersistence =
+        body?.persistence?.status === 'failed' ? body.persistence : null
+      const retryable =
+        failedPersistence?.retryable ??
+        (res.status !== 400 && res.status !== 403 && res.status !== 409)
+      if (!retryable) {
+        pendingSaveReceiptRef.current = null
+      }
+
+      setAttemptToast(
+        toastTrackerRef.current.reportPersistence('practice', {
+          status: 'failed',
+          attemptId,
+          completedAt: failedPersistence?.completedAt || new Date().toISOString(),
+          errorCode: failedPersistence?.errorCode || body?.code || 'PERSISTENCE_FAILED',
+          retryable,
+          saveReceiptToken: retryable ? token : undefined,
+        })
+      )
+    } catch {
+      if (sessionAtStart !== sessionVersionRef.current) return
+      setAttemptToast(
+        toastTrackerRef.current.reportPersistence('practice', {
+          status: 'failed',
+          attemptId,
+          completedAt: new Date().toISOString(),
+          errorCode: 'NETWORK_ERROR',
+          retryable: true,
+          saveReceiptToken: token,
+        })
+      )
+    } finally {
+      if (sessionAtStart === sessionVersionRef.current) {
+        attemptRetryInFlightRef.current = false
+      }
     }
-  }, [hasFinishedAttempt, summary, persistPracticeSummary])
+  }, [userId])
+
+  const dismissAttemptToast = useCallback(() => {
+    toastTrackerRef.current.dismiss()
+    setAttemptToast(null)
+  }, [])
 
   const goToFirstUnanswered = useCallback(() => {
     if (summary.firstUnansweredIndex < 0 || isSwitching || isFinishing) return
@@ -898,6 +929,7 @@ export function usePracticeSession({
     gradingLockRef.current = false
     gradingSeqRef.current += 1
     sessionVersionRef.current += 1
+    resetAttemptTracking()
     setCheckingId(null)
     setIsFinishing(false)
     setPracticeError(null)
@@ -908,7 +940,7 @@ export function usePracticeSession({
     setCurrentIndex(0)
     setHasFinishedAttempt(false)
     setIsCompleted(false)
-  }, [isSwitching])
+  }, [isSwitching, resetAttemptTracking])
 
   const requestStartOver = useCallback(() => {
     if (isSwitching || isFinishing) return
@@ -967,12 +999,13 @@ export function usePracticeSession({
     legacyImportCandidate: bookmarksApi.legacyImportCandidate,
     importingLegacy: bookmarksApi.importingLegacy,
     legacyImportError: bookmarksApi.legacyImportError,
-    localStorageWarning,
+    attemptToast,
     selectExam,
     retryLoadActiveExam,
     retryError,
     dismissError,
-    retryLocalSave,
+    retrySaveAttempt,
+    dismissAttemptToast,
     selectFilter,
     openSummary,
     toggleOption,

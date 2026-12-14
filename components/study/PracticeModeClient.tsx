@@ -8,12 +8,12 @@ import PracticeCompletion from './PracticeCompletion'
 import PracticeExamSelector from './practice/PracticeExamSelector'
 import {
   LegacyBookmarkImportBanner,
-  LocalStorageWarningBanner,
   PracticeErrorBanner,
   PracticeFilterBar,
   PracticeStartOverConfirmBanner,
 } from './practice/PracticeBanners'
 import PracticeQuestionCard from './practice/PracticeQuestionCard'
+import StudyToast from './StudyToast'
 import { usePracticeSession } from './practice/usePracticeSession'
 import { usePracticeKeyboardShortcuts } from './practice/usePracticeKeyboardShortcuts'
 
@@ -137,11 +137,6 @@ export default function PracticeModeClient({
         />
       )}
 
-      {/* ── Non-blocking LocalStorage Persistence Warning ── */}
-      {session.localStorageWarning && (
-        <LocalStorageWarningBanner onRetry={session.retryLocalSave} />
-      )}
-
       {/* ── Exam Load / Switch / Check Answer / Finish Practice Error Banner ── */}
       {session.practiceError && (
         <PracticeErrorBanner
@@ -231,6 +226,14 @@ export default function PracticeModeClient({
           onGoToFirstUnanswered={session.goToFirstUnanswered}
         />
       )}
+
+      <StudyToast
+        toast={session.attemptToast}
+        onDismiss={session.dismissAttemptToast}
+        onRetry={() => {
+          void session.retrySaveAttempt()
+        }}
+      />
     </div>
   )
 }

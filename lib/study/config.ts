@@ -15,6 +15,8 @@ export interface StudyNotionConfig {
   reviewEventsDbId: string
   /** Optional dedicated Study Bookmarks database ID (STUDY_NOTION_BOOKMARKS_DB_ID) */
   bookmarksDbId?: string
+  /** Optional dedicated Study Attempts database ID (STUDY_NOTION_ATTEMPTS_DB_ID) */
+  attemptsDbId?: string
   timeoutMs: number
   maxRetries: number
   minIntervalMs: number
@@ -91,12 +93,19 @@ export function isStudyBookmarksConfigured(
   return Boolean(isStudyNotionConfigured(env) && env.STUDY_NOTION_BOOKMARKS_DB_ID?.trim())
 }
 
+export function isStudyAttemptsConfigured(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return Boolean(isStudyNotionConfigured(env) && env.STUDY_NOTION_ATTEMPTS_DB_ID?.trim())
+}
+
 export function getStudyNotionConfig(
   env: Record<string, string | undefined> = process.env
 ): StudyNotionConfig {
   assertServerOnly('lib/study/config')
 
   const bookmarksDbId = (env.STUDY_NOTION_BOOKMARKS_DB_ID || '').trim() || undefined
+  const attemptsDbId = (env.STUDY_NOTION_ATTEMPTS_DB_ID || '').trim() || undefined
 
   return {
     token: readRequiredEnv(env, 'STUDY_NOTION_TOKEN'),
@@ -106,6 +115,7 @@ export function getStudyNotionConfig(
     cardStatesDbId: readRequiredEnv(env, 'STUDY_NOTION_CARD_STATES_DB_ID'),
     reviewEventsDbId: readRequiredEnv(env, 'STUDY_NOTION_REVIEW_EVENTS_DB_ID'),
     ...(bookmarksDbId ? { bookmarksDbId } : {}),
+    ...(attemptsDbId ? { attemptsDbId } : {}),
     timeoutMs: parsePositiveInt(env.STUDY_NOTION_TIMEOUT_MS, 15000, 1000, 60000),
     maxRetries: parsePositiveInt(env.STUDY_NOTION_MAX_RETRIES, 3, 0, 6),
     minIntervalMs: parsePositiveInt(env.STUDY_NOTION_MIN_INTERVAL_MS, 350, 0, 5000),

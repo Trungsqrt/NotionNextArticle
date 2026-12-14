@@ -10,6 +10,10 @@ import { getStudyAuthConfig } from '../../../../../lib/study/config'
 import { createNotionStudyRepositories, DataIntegrityError } from '../../../../../lib/study/repositories'
 import { stableIdSchema } from '../../../../../lib/study/schemas'
 import {
+  buildMockExamAttemptRecord,
+  tryPersistCompletedAttempt,
+} from '../../../../../lib/study/services/attempt-service'
+import {
   ExamSubmissionError,
   submitExamSession,
 } from '../../../../../lib/study/services/exam-service'
@@ -20,6 +24,7 @@ const submitBodySchema = z.object({
   examToken: z.string().min(20).max(20000),
   answers: z.record(z.string(), z.array(z.string().trim().min(1).max(16)).max(10)),
   expectedUserId: stableIdSchema.optional(),
+  attemptId: stableIdSchema.optional(),
 })
 
 export async function POST(request: Request) {
@@ -57,10 +62,13 @@ export async function POST(request: Request) {
     )
   }
 
+  let authConfig
+  let repos
+  let graded
   try {
-    const authConfig = getStudyAuthConfig()
-    const repos = createNotionStudyRepositories()
-    const graded = await submitExamSession(
+    authConfig = getStudyAuthConfig()
+    repos = createNotionStudyRepositories()
+    graded = await submitExamSession(
       {
         userId: guard.user.userId,
         examToken: parsed.data.examToken,
@@ -68,10 +76,6 @@ export async function POST(request: Request) {
         sessionSecret: authConfig.sessionSecret,
       },
       repos
-    )
-    return NextResponse.json(
-      { ...graded, userId: guard.user.userId },
-      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
     )
   } catch (err) {
     if (err instanceof ExamSubmissionError) {
@@ -117,4 +121,30 @@ export async function POST(request: Request) {
       { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
     )
   }
+
+  // Once grading succeeds, always return the graded result even if database
+  // persistence fails, attaching a signed retry receipt preserving `completedAt`.
+  const attempt = buildMockExamAttemptRecord({
+    attemptId: parsed.data.attemptId,
+    userId: guard.user.userId,
+    graded,
+  })
+
+  const persistence = await tryPersistCompletedAttempt(
+    {
+      attempt,
+      sessionSecret: authConfig.sessionSecret,
+    },
+    repos
+  )
+
+  return NextResponse.json(
+    {
+      ...graded,
+      userId: guard.user.userId,
+      attemptId: attempt.attemptId,
+      persistence,
+    },
+    { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
+  )
 }

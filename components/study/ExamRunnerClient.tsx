@@ -6,6 +6,7 @@ import { useMockExamSession } from './exam/useMockExamSession'
 import { useMockExamKeyboardShortcuts } from './exam/useMockExamKeyboardShortcuts'
 import { ExamActiveView } from './exam/ExamActiveView'
 import { ExamResultsReview } from './exam/ExamResultsReview'
+import StudyToast from './StudyToast'
 
 export default function ExamRunnerClient({
   examId,
@@ -73,13 +74,22 @@ export default function ExamRunnerClient({
 
   if (exam.result) {
     return (
-      <ExamResultsReview
-        result={exam.result}
-        userId={userId}
-        storageWarning={exam.storageWarning}
-        onRetrySaveResult={exam.retrySaveResult}
-        onRetake={exam.startExam}
-      />
+      <>
+        <ExamResultsReview
+          result={exam.result}
+          userId={userId}
+          storageWarning={exam.storageWarning}
+          onRetrySaveResult={exam.retrySaveResult}
+          onRetake={exam.startExam}
+        />
+        <StudyToast
+          toast={exam.attemptToast}
+          onDismiss={exam.dismissAttemptToast}
+          onRetry={() => {
+            void exam.retryAttemptSave()
+          }}
+        />
+      </>
     )
   }
 

@@ -127,6 +127,26 @@ This guide documents the private Notion databases that back the **Private Study 
 | `Bookmarked Questions JSON` | `rich_text` | JSON array of bookmarked question IDs (`["csa-exam-01-q-001", ...]`); never stores question content or answers |
 | `Updated At` | `date` | ISO-8601 timestamp |
 
+### 2.7 `Study Attempts` (`STUDY_NOTION_ATTEMPTS_DB_ID`)
+
+Stores one immutable aggregated summary record per newly completed Practice or Mock Exam attempt. Individual question answers are intentionally not persisted in Notion; this single table powers all cross-device Study Dashboard metrics without storing in-progress drafts or migrating legacy LocalStorage history.
+
+- `Completed At` stores the actual completion/submission timestamp (never Notion's page creation time), so delayed persistence retries preserve chronological Dashboard ordering.
+- `Answered Questions` is derived as `Correct Answers + Incorrect Answers`, and pass status is derived using the 70% threshold (`Score >= 70`).
+
+| Property Name | Notion Type | Notes |
+|---|---|---|
+| `Attempt ID` | `title` | Stable client/server idempotency key (UUID) reused across retries |
+| `User ID` | `rich_text` | Authenticated server-derived `Study Users.User ID` |
+| `Exam ID` | `rich_text` | References `Exam Collections.Exam ID` |
+| `Attempt Mode` | `select` | Options: `Practice`, `Mock Exam` |
+| `Completed At` | `date` | Explicit ISO-8601 timestamp when the user completed/submitted the attempt |
+| `Total Questions` | `number` | Total questions in the exam/practice set |
+| `Correct Answers` | `number` | Number of correct answers |
+| `Incorrect Answers` | `number` | Number of incorrect answers |
+| `Skipped Questions` | `number` | Number of skipped/unanswered questions |
+| `Score` | `number` | Final accuracy/score percentage (`0`–`100`) |
+
 ---
 
 ## 3. Operational Design Notes
@@ -146,6 +166,7 @@ This guide documents the private Notion databases that back the **Private Study 
   - `lib/study/services/recall-service.ts` acquires a distributed Upstash Redis per-card lease lock (`SET NX PX` + Lua release) when `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` are configured (layered over an in-process mutex), rejects reused `eventId`s with different payloads (`409 Conflict`), prevents stale timestamps/events from overwriting newer card states, reconciles partial failures deterministically via O(1) indexed `findLatestByUserAndQuestion(userId, questionId)`, and exposes `reconcileCardStateForQuestion`.
   - `FsrsCardStateRepository.save(state, { expectedRevision })` checks `expectedRevision`, monotonic `revision`, and monotonic `updatedAt` before writing, throwing `ConcurrencyConflictError` (`409 Conflict`) on conflict.
   - **Bookmark Distributed Locking (`lib/study/concurrency/distributed-lock.ts` & `lib/study/services/bookmark-service.ts`)**: Bookmark writes acquire a per-`(userId, examId)` lock (`30s` lease TTL with periodic owner-checked Lua `PEXPIRE` heartbeat renewal and a pre-write `lease.assertValid()` check) layered over an in-process mutex. When Upstash Redis is configured and unreachable/failing, bookmark writes **fail closed** (`503` / `409`) instead of proceeding unlocked; set `STUDY_DISTRIBUTED_LOCK_FAIL_CLOSED=true` to also fail closed in production if Upstash env vars are absent. Local development works without Redis via the in-process mutex. Remaining limitation: Notion does not provide native atomic compare-and-swap (CAS), so a severe process stall between `lease.assertValid()` and Notion's HTTP commit could still race in extreme conditions.
+  - **Completed Attempt Persistence & Retry Idempotency (`lib/study/services/attempt-service.ts`)**: Completed Practice and Mock Exam attempts write a single immutable summary record under a per-`attemptId` distributed lock (`study:lock:attempt:${attemptId}`), verify existing records before creating, and reject cross-account collisions (`403`) or conflicting payloads/timestamps (`409`). When Notion is temporarily unavailable during finish/submit, the graded result is still returned alongside a short-lived HMAC-SHA256 signed `saveReceiptToken` bound to the authenticated `userId`, `attemptId`, and original `completedAt` so `POST /api/study/attempts/save` can safely retry persistence without re-grading, duplicating rows, or altering completion order.
   - **Known Limitation & Smallest Isolated Upgrade for Full ACID Guarantees**: Redis lease locks + optimistic revision checks do not provide strict multi-table ACID atomicity across `ReviewEvent` and `FsrsCardState` if a lease expires mid-write or a process crashes between the two Notion writes. To achieve strict ACID concurrency without altering the Question Bank, keep Notion for `StudyUsers`, `ExamCollections`, and `QuestionBank`, and replace **only** `FsrsCardStateRepository` + `ReviewEventRepository` with a transactional SQL store (Postgres / Neon / Turso) using a single transaction (`BEGIN ... INSERT review_events ... UPDATE fsrs_card_states WHERE revision = $expected ... COMMIT`).
 - **Distributed Rate Limiting (Production on Vercel)**:
   - Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in Vercel Environment Variables to enable shared Redis-backed rate limiting across all serverless instances for `/api/study/auth/login`, `/api/study/recall/review`, and `/api/study/images/[blockId]`.
