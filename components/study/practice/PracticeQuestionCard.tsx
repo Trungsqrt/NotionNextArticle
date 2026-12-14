@@ -286,7 +286,7 @@ export default function PracticeQuestionCard({
       <div
         role="group"
         aria-label="Question navigation"
-        className="hidden sm:flex sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 flex-wrap items-center justify-between gap-2.5"
+        className="hidden sm:flex sticky top-14 z-20 -mx-6 sm:-mx-8 px-6 sm:px-8 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-t border-rice-paper-400/60 dark:border-tea-slate-50/40 flex-wrap items-center justify-between gap-2.5"
       >
         <button
           type="button"

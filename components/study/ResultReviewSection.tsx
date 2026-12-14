@@ -445,7 +445,7 @@ export default function ResultReviewSection({
           <div
             role="group"
             aria-label="Review question navigation"
-            className="hidden sm:flex sticky top-14 z-20 -mx-5 sm:-mx-7 px-5 sm:px-7 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-y border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
+            className="hidden sm:flex sticky top-14 z-20 -mx-5 sm:-mx-7 px-5 sm:px-7 py-2.5 bg-rice-paper-50/95 dark:bg-tea-slate-200/95 backdrop-blur-sm border-t border-rice-paper-400/60 dark:border-tea-slate-50/40 items-center justify-between gap-2.5"
           >
             <button
               type="button"
