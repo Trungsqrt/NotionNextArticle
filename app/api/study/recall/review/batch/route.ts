@@ -9,6 +9,7 @@ import {
 import {
   createNotionStudyRepositories,
   ConcurrencyConflictError,
+  type StudyRepositories,
 } from '../../../../../../lib/study/repositories'
 import {
   DistributedLockLostError,
@@ -57,7 +58,17 @@ interface BatchEventFailureResult {
 
 type BatchEventResult = BatchEventSuccessResult | BatchEventFailureResult
 
-function mapEventError(eventId: string, err: unknown): BatchEventFailureResult {
+async function mapEventError(
+  item: {
+    eventId: string
+    questionId: string
+    rating: string
+  },
+  userId: string,
+  err: unknown,
+  repos: StudyRepositories
+): Promise<BatchEventFailureResult> {
+  const { eventId } = item
   if (err instanceof RecallServiceError) {
     return {
       eventId,
@@ -68,14 +79,66 @@ function mapEventError(eventId: string, err: unknown): BatchEventFailureResult {
     }
   }
   if (err instanceof ConcurrencyConflictError) {
-    return {
-      eventId,
-      ok: false,
-      status: 409,
-      code: err.code,
-      error: 'This card was updated on another device or tab. Please refresh the queue.',
-      expectedRevision: err.expectedRevision,
-      actualRevision: err.actualRevision,
+    // Lock acquisition timeout from withDistributedLock uses sentinel (-1, -1):
+    // classify as transient lock contention rather than a pre-append stale revision.
+    if (err.expectedRevision === -1 && err.actualRevision === -1) {
+      return {
+        eventId,
+        ok: false,
+        status: 503,
+        code: 'LOCK_CONTENTION',
+        error: 'Review is temporarily locked by another request. Please retry.',
+      }
+    }
+
+    // Distinguish conflict BEFORE ReviewEvent append vs AFTER ReviewEvent append
+    // without exposing sensitive details about other users' events.
+    try {
+      const existingEvent = await repos.reviewEvents.findByEventId(eventId)
+      if (existingEvent) {
+        if (
+          existingEvent.userId === userId &&
+          existingEvent.questionId === item.questionId &&
+          existingEvent.rating === item.rating
+        ) {
+          return {
+            eventId,
+            ok: false,
+            status: 409,
+            code: 'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
+            error: 'Review was recorded and requires card state reconciliation. Retrying.',
+            expectedRevision: err.expectedRevision,
+            actualRevision: err.actualRevision,
+          }
+        }
+        return {
+          eventId,
+          ok: false,
+          status: 409,
+          code: 'EVENT_ID_CONFLICT',
+          error: 'Review event ID conflicts with a previous submission.',
+        }
+      }
+
+      return {
+        eventId,
+        ok: false,
+        status: 409,
+        code: 'REVISION_STALE_BEFORE_APPEND',
+        error: 'This card was updated on another device or tab. Please refresh the queue.',
+        expectedRevision: err.expectedRevision,
+        actualRevision: err.actualRevision,
+      }
+    } catch {
+      // Checking event existence failed: treat outcome as uncertain/transient so the
+      // client retains the original eventId and can safely retry idempotently.
+      return {
+        eventId,
+        ok: false,
+        status: 503,
+        code: 'CONFLICT_OUTCOME_UNCERTAIN',
+        error: 'Could not verify whether your review was saved. Please retry.',
+      }
     }
   }
   if (err instanceof DistributedLockLostError) {
@@ -217,7 +280,7 @@ export async function POST(request: Request) {
       })
     } catch (err) {
       failedQuestionIds.add(item.questionId)
-      results.push(mapEventError(item.eventId, err))
+      results.push(await mapEventError(item, guard.user.userId, err, repos))
     }
   }
 

@@ -8,10 +8,13 @@ import type { StudyQuestion } from '../../lib/study/types'
 import {
   createRecallReviewSyncController,
   filterPendingReviewedRecallQueue,
+  getPendingRecallReviewEventStorageKey,
   getPendingRecallReviewsStorageKey,
+  migrateLegacyPendingRecallReviews,
   readPendingRecallReviews,
   writePendingRecallReviews,
   type RecallReviewSyncSnapshot,
+  type StorageEventTargetLike,
 } from '../../lib/study/recall-review-sync'
 import { signSessionToken } from '../../lib/study/auth/crypto'
 import {
@@ -423,7 +426,7 @@ describe('RecallReviewSyncController - Outbox, Batching, Retries & Recovery', ()
     assert.equal(controller.getSnapshot().pendingCount, 0)
     controller.destroy()
 
-    // Now test permanent CONCURRENCY_CONFLICT: must NOT blindly retry
+    // Now test pre-append REVISION_STALE_BEFORE_APPEND: must NOT blindly retry
     let conflictCalls = 0
     const controller2 = createRecallReviewSyncController({
       userId: 'usr-alice',
@@ -436,7 +439,7 @@ describe('RecallReviewSyncController - Outbox, Batching, Retries & Recovery', ()
         return new Response(
           JSON.stringify({
             userId: 'usr-alice',
-            results: [{ eventId: 'rev-conf-1', ok: false, status: 409, code: 'CONCURRENCY_CONFLICT' }],
+            results: [{ eventId: 'rev-conf-1', ok: false, status: 409, code: 'REVISION_STALE_BEFORE_APPEND' }],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
@@ -451,9 +454,9 @@ describe('RecallReviewSyncController - Outbox, Batching, Retries & Recovery', ()
     })
     await controller2.flushAll()
 
-    assert.equal(conflictCalls, 1, 'permanent 409 conflict must not be blindly retried')
+    assert.equal(conflictCalls, 1, 'pre-append stale revision must not be blindly retried')
     assert.equal(controller2.getSnapshot().status, 'not_synced')
-    assert.equal(controller2.getSnapshot().errorCode, 'CONCURRENCY_CONFLICT')
+    assert.equal(controller2.getSnapshot().errorCode, 'REVISION_STALE_BEFORE_APPEND')
     assert.equal(readPendingRecallReviews('usr-alice', storage).length, 1)
     controller2.destroy()
   })
@@ -1257,5 +1260,968 @@ describe('Route Handler - POST /api/study/recall/review/batch', () => {
     assert.equal(batchBody.results[4].eventId, 'rev-indep-1')
     assert.equal(batchBody.results[4].ok, true)
     assert.equal(batchBody.results[4].revision, 1)
+  })
+
+  it('distinguishes REVISION_STALE_BEFORE_APPEND vs EVENT_PERSISTED_RECONCILIATION_REQUIRED vs CONFLICT_OUTCOME_UNCERTAIN and reconciles post-append conflict on retry', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const cookieName = getStudySessionCookieName()
+    const aliceToken = signSessionToken(
+      {
+        sub: SYNTHETIC_USER.userId,
+        usr: SYNTHETIC_USER.username,
+        role: 'student',
+        cv: 1,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      },
+      TEST_SECRET
+    )
+
+    const questionA: StudyQuestion = {
+      questionId: 'q-conflict-a',
+      examId: SYNTHETIC_EXAM.examId,
+      questionText: 'Conflict Question A',
+      questionType: 'single_choice',
+      options: [
+        { id: 'A', text: 'Option A' },
+        { id: 'B', text: 'Option B' },
+      ],
+      correctOptionIds: ['A'],
+      explanation: 'Exp A',
+      imageRefs: [],
+      topic: 'Platform',
+      status: 'published',
+      contentVersion: 1,
+    }
+
+    const storedEvents = new Map<string, Record<string, unknown>>()
+    const storedCardStates = new Map<string, Record<string, unknown>>()
+    let failNextCardStateSaveWithConflict = false
+    let failNextEventLookupAfterConflict = false
+    let pageSeq = 0
+
+    function normalizeNotionProps(props: Record<string, unknown>): Record<string, unknown> {
+      const normalized: Record<string, unknown> = { ...props }
+      for (const [k, v] of Object.entries(props)) {
+        const obj = v as {
+          title?: Array<{ text?: { content: string } }>
+          rich_text?: Array<{ text?: { content: string } }>
+        }
+        if (obj?.title) {
+          normalized[k] = {
+            type: 'title',
+            title: obj.title.map((t) => ({ plain_text: t.text?.content || '' })),
+          }
+        } else if (obj?.rich_text) {
+          normalized[k] = {
+            type: 'rich_text',
+            rich_text: obj.rich_text.map((t) => ({ plain_text: t.text?.content || '' })),
+          }
+        }
+      }
+      return normalized
+    }
+
+    activeFetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const bodyStr = typeof init?.body === 'string' ? init.body : ''
+      const json = (obj: unknown) =>
+        new Response(JSON.stringify(obj), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+
+      const dbMap: Record<string, string> = {
+        '000000000001': '60000000-0000-4000-8000-000000000091',
+        '000000000002': '60000000-0000-4000-8000-000000000092',
+        '000000000003': '60000000-0000-4000-8000-000000000093',
+        '000000000004': '60000000-0000-4000-8000-000000000094',
+        '000000000005': '60000000-0000-4000-8000-000000000095',
+        '000000000006': '60000000-0000-4000-8000-000000000096',
+      }
+      for (const [suffix, dsId] of Object.entries(dbMap)) {
+        if (
+          url.includes(`/databases/60000000-0000-4000-8000-${suffix}`) ||
+          url.includes(`/databases/60000000000040008000${suffix}`)
+        ) {
+          return json({ id: `60000000-0000-4000-8000-${suffix}`, data_sources: [{ id: dsId }] })
+        }
+      }
+
+      if (url.includes('000000000091')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000091',
+            object: 'data_source',
+            properties: {
+              'User ID': { type: 'title' },
+              Username: { type: 'rich_text' },
+              'Access Key Hash': { type: 'rich_text' },
+              'Hash Version': { type: 'select' },
+              Role: { type: 'select' },
+              Status: { type: 'select' },
+              'Credential Version': { type: 'number' },
+              'Created At': { type: 'date' },
+              'Updated At': { type: 'date' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-alice',
+              properties: {
+                'User ID': { type: 'title', title: [{ plain_text: SYNTHETIC_USER.userId }] },
+                Username: { type: 'rich_text', rich_text: [{ plain_text: SYNTHETIC_USER.username }] },
+                'Access Key Hash': {
+                  type: 'rich_text',
+                  rich_text: [{ plain_text: `scrypt$${'a'.repeat(32)}$${'b'.repeat(64)}` }],
+                },
+                'Hash Version': { type: 'select', select: { name: 'scrypt-v1' } },
+                Role: { type: 'select', select: { name: 'student' } },
+                Status: { type: 'select', select: { name: 'active' } },
+                'Credential Version': { type: 'number', number: 1 },
+                'Created At': { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+                'Updated At': { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+              },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      if (url.includes('000000000092')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000092',
+            object: 'data_source',
+            properties: {
+              'Exam ID': { type: 'title' },
+              Title: { type: 'rich_text' },
+              Description: { type: 'rich_text' },
+              'Certification Category': { type: 'select' },
+              'Question Count': { type: 'number' },
+              Status: { type: 'select' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-exam',
+              properties: {
+                'Exam ID': { type: 'title', title: [{ plain_text: SYNTHETIC_EXAM.examId }] },
+                Title: { type: 'rich_text', rich_text: [{ plain_text: SYNTHETIC_EXAM.title }] },
+                Description: { type: 'rich_text', rich_text: [{ plain_text: SYNTHETIC_EXAM.description }] },
+                'Certification Category': {
+                  type: 'select',
+                  select: { name: SYNTHETIC_EXAM.certificationCategory },
+                },
+                'Question Count': { type: 'number', number: 1 },
+                Status: { type: 'select', select: { name: 'published' } },
+              },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      if (url.includes('000000000093')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000093',
+            object: 'data_source',
+            properties: {
+              'Question ID': { type: 'title' },
+              'Exam ID': { type: 'rich_text' },
+              'Question Text': { type: 'rich_text' },
+              'Question Type': { type: 'select' },
+              'Options JSON': { type: 'rich_text' },
+              'Correct Option IDs': { type: 'rich_text' },
+              Explanation: { type: 'rich_text' },
+              'Image Refs JSON': { type: 'rich_text' },
+              Topic: { type: 'select' },
+              Status: { type: 'select' },
+              'Content Version': { type: 'number' },
+              'Question Order': { type: 'number' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-q-a',
+              properties: normalizeNotionProps(mapStudyQuestionToNotionProperties(questionA)),
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      if (url.includes('000000000094')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000094',
+            object: 'data_source',
+            properties: {
+              [CARD_STATE_PROPS.stateKey]: { type: 'title' },
+              [CARD_STATE_PROPS.userId]: { type: 'rich_text' },
+              [CARD_STATE_PROPS.questionId]: { type: 'rich_text' },
+              [CARD_STATE_PROPS.cardStateJson]: { type: 'rich_text' },
+              [CARD_STATE_PROPS.due]: { type: 'date' },
+              [CARD_STATE_PROPS.lastReview]: { type: 'date' },
+              [CARD_STATE_PROPS.revision]: { type: 'number' },
+              [CARD_STATE_PROPS.schedulerVersion]: { type: 'rich_text' },
+              [CARD_STATE_PROPS.parametersVersion]: { type: 'rich_text' },
+              [CARD_STATE_PROPS.updatedAt]: { type: 'date' },
+            },
+          })
+        }
+        const parsedQuery = bodyStr ? JSON.parse(bodyStr) : {}
+        const stateKeyFilter = parsedQuery?.filter?.title?.equals
+        const existing = stateKeyFilter ? storedCardStates.get(stateKeyFilter) : undefined
+
+        // Simulate a concurrent CardState write happening right between ReviewEvent append
+        // and cardStates.save()'s internal pre-write revision check:
+        if (failNextCardStateSaveWithConflict && storedEvents.has('rev-post-append-1')) {
+          failNextCardStateSaveWithConflict = false
+          return json({
+            results: [
+              {
+                id: 'pg-race-card',
+                properties: {
+                  [CARD_STATE_PROPS.stateKey]: {
+                    type: 'title',
+                    title: [{ plain_text: stateKeyFilter }],
+                  },
+                  [CARD_STATE_PROPS.userId]: {
+                    type: 'rich_text',
+                    rich_text: [{ plain_text: SYNTHETIC_USER.userId }],
+                  },
+                  [CARD_STATE_PROPS.questionId]: {
+                    type: 'rich_text',
+                    rich_text: [{ plain_text: 'q-conflict-a' }],
+                  },
+                  [CARD_STATE_PROPS.cardStateJson]: {
+                    type: 'rich_text',
+                    rich_text: [
+                      {
+                        plain_text: JSON.stringify({
+                          due: '2026-05-01T00:00:00.000Z',
+                          stability: 1,
+                          difficulty: 5,
+                          elapsedDays: 0,
+                          scheduledDays: 1,
+                          reps: 1,
+                          lapses: 0,
+                          state: 'Review',
+                          lastReview: '2026-05-01T00:00:00.000Z',
+                          learningSteps: 0,
+                        }),
+                      },
+                    ],
+                  },
+                  [CARD_STATE_PROPS.due]: { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+                  [CARD_STATE_PROPS.lastReview]: { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+                  [CARD_STATE_PROPS.revision]: { type: 'number', number: 2 },
+                  [CARD_STATE_PROPS.schedulerVersion]: { type: 'rich_text', rich_text: [{ plain_text: 'ts-fsrs-5' }] },
+                  [CARD_STATE_PROPS.parametersVersion]: { type: 'rich_text', rich_text: [{ plain_text: 'fsrs-default-v1' }] },
+                  [CARD_STATE_PROPS.updatedAt]: { type: 'date', date: { start: '2026-05-01T00:00:00.000Z' } },
+                },
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          })
+        }
+
+        return json({ results: existing ? [existing] : [], has_more: false, next_cursor: null })
+      }
+
+      if (url.includes('000000000095')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000095',
+            object: 'data_source',
+            properties: {
+              [REVIEW_EVENT_PROPS.eventId]: { type: 'title' },
+              [REVIEW_EVENT_PROPS.userId]: { type: 'rich_text' },
+              [REVIEW_EVENT_PROPS.questionId]: { type: 'rich_text' },
+              [REVIEW_EVENT_PROPS.reviewedAt]: { type: 'date' },
+              [REVIEW_EVENT_PROPS.rating]: { type: 'select' },
+              [REVIEW_EVENT_PROPS.previousStateJson]: { type: 'rich_text' },
+              [REVIEW_EVENT_PROPS.resultingStateJson]: { type: 'rich_text' },
+              [REVIEW_EVENT_PROPS.schedulerVersion]: { type: 'rich_text' },
+              [REVIEW_EVENT_PROPS.parametersVersion]: { type: 'rich_text' },
+            },
+          })
+        }
+        const parsedQuery = bodyStr ? JSON.parse(bodyStr) : {}
+        const eventIdFilter = parsedQuery?.filter?.title?.equals
+        if (eventIdFilter) {
+          if (failNextEventLookupAfterConflict && eventIdFilter === 'rev-uncertain-1') {
+            failNextEventLookupAfterConflict = false
+            return new Response(JSON.stringify({ code: 'validation_error', message: 'Lookup failed' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+          const existing = storedEvents.get(eventIdFilter)
+          return json({ results: existing ? [existing] : [], has_more: false, next_cursor: null })
+        }
+        const matching = [...storedEvents.values()]
+        return json({ results: matching.slice(-1), has_more: false, next_cursor: null })
+      }
+
+      if (url.includes('000000000096')) {
+        if (!url.includes('/query')) {
+          return json({
+            id: '60000000-0000-4000-8000-000000000096',
+            object: 'data_source',
+            properties: {
+              [BOOKMARK_PROPS.bookmarkKey]: { type: 'title' },
+              [BOOKMARK_PROPS.userId]: { type: 'rich_text' },
+              [BOOKMARK_PROPS.examId]: { type: 'rich_text' },
+              [BOOKMARK_PROPS.bookmarkedQuestionsJson]: { type: 'rich_text' },
+              [BOOKMARK_PROPS.updatedAt]: { type: 'date' },
+            },
+          })
+        }
+        return json({
+          results: [
+            {
+              id: 'pg-bm-conflict',
+              properties: {
+                [BOOKMARK_PROPS.bookmarkKey]: {
+                  type: 'title',
+                  title: [{ plain_text: `${SYNTHETIC_USER.userId}::${SYNTHETIC_EXAM.examId}` }],
+                },
+                [BOOKMARK_PROPS.userId]: {
+                  type: 'rich_text',
+                  rich_text: [{ plain_text: SYNTHETIC_USER.userId }],
+                },
+                [BOOKMARK_PROPS.examId]: {
+                  type: 'rich_text',
+                  rich_text: [{ plain_text: SYNTHETIC_EXAM.examId }],
+                },
+                [BOOKMARK_PROPS.bookmarkedQuestionsJson]: {
+                  type: 'rich_text',
+                  rich_text: [{ plain_text: JSON.stringify(['q-conflict-a']) }],
+                },
+                [BOOKMARK_PROPS.updatedAt]: {
+                  type: 'date',
+                  date: { start: '2026-05-01T00:00:00.000Z' },
+                },
+              },
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      }
+
+      if (url.includes('/v1/pages')) {
+        const parsedBody = JSON.parse(bodyStr)
+        const normalized = normalizeNotionProps(parsedBody.properties as Record<string, unknown>)
+        pageSeq += 1
+        const pageObj = { id: `pg-c-${pageSeq}`, properties: normalized }
+        if (REVIEW_EVENT_PROPS.eventId in parsedBody.properties) {
+          const evId = (normalized[REVIEW_EVENT_PROPS.eventId] as { title: Array<{ plain_text: string }> }).title[0].plain_text
+          storedEvents.set(evId, pageObj)
+        } else if (CARD_STATE_PROPS.stateKey in parsedBody.properties) {
+          const key = (normalized[CARD_STATE_PROPS.stateKey] as { title: Array<{ plain_text: string }> }).title[0].plain_text
+          storedCardStates.set(key, pageObj)
+        }
+        return json(pageObj)
+      }
+
+      throw new Error(`Unexpected Notion request: ${init?.method || 'GET'} ${url}`)
+    }) as typeof fetch
+
+    const postBatch = (events: Array<Record<string, unknown>>) =>
+      batchReviewPost(
+        new Request('http://localhost:3000/api/study/recall/review/batch', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            origin: 'http://localhost:3000',
+            cookie: `${cookieName}=${aliceToken}`,
+          },
+          body: JSON.stringify({
+            expectedUserId: SYNTHETIC_USER.userId,
+            events,
+          }),
+        })
+      )
+
+    // 1. Pre-append stale revision (card is at rev 0, client sends expectedRevision 5)
+    const preRes = await postBatch([
+      { questionId: 'q-conflict-a', rating: 'good', eventId: 'rev-pre-stale-1', expectedRevision: 5 },
+    ])
+    assert.equal(preRes.status, 200)
+    const preBody = (await preRes.json()) as {
+      results: Array<{ eventId: string; ok: boolean; code?: string }>
+    }
+    assert.equal(preBody.results[0].ok, false)
+    assert.equal(preBody.results[0].code, 'REVISION_STALE_BEFORE_APPEND')
+    assert.equal(storedEvents.has('rev-pre-stale-1'), false)
+
+    // 2. Post-append CardState conflict: ReviewEvent appends, then CardState save hits conflict
+    failNextCardStateSaveWithConflict = true
+    const postRes = await postBatch([
+      { questionId: 'q-conflict-a', rating: 'good', eventId: 'rev-post-append-1', expectedRevision: 0 },
+    ])
+    assert.equal(postRes.status, 200)
+    const postBody = (await postRes.json()) as {
+      results: Array<{ eventId: string; ok: boolean; code?: string }>
+    }
+    assert.equal(storedEvents.has('rev-post-append-1'), true, 'ReviewEvent was already appended')
+    assert.equal(postBody.results[0].ok, false)
+    assert.equal(postBody.results[0].code, 'EVENT_PERSISTED_RECONCILIATION_REQUIRED')
+
+    // 3. Retry with EXACT same eventId enters submitRecallReview()'s existing-event reconciliation path
+    const reconcileRes = await postBatch([
+      { questionId: 'q-conflict-a', rating: 'good', eventId: 'rev-post-append-1', expectedRevision: 0 },
+    ])
+    assert.equal(reconcileRes.status, 200)
+    const reconcileBody = (await reconcileRes.json()) as {
+      results: Array<{ eventId: string; ok: boolean; reconciled?: boolean; revision?: number }>
+    }
+    assert.equal(reconcileBody.results[0].ok, true)
+    assert.equal(reconcileBody.results[0].reconciled, true)
+    assert.equal(reconcileBody.results[0].revision, 1)
+
+    // 4. Uncertain conflict: findByEventId fails during conflict classification -> CONFLICT_OUTCOME_UNCERTAIN
+    //    (First findByEventId inside submitRecallReview succeeds, second inside mapEventError fails)
+    //    Note: since card is now at rev 1, sending expectedRevision 0 triggers ConcurrencyConflictError.
+    let lookupHits = 0
+    const prevFetch = activeFetch
+    activeFetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const bodyStr = typeof init?.body === 'string' ? init.body : ''
+      if (url.includes('000000000095') && url.includes('/query') && bodyStr.includes('rev-uncertain-1')) {
+        lookupHits += 1
+        if (lookupHits === 2) {
+          failNextEventLookupAfterConflict = true
+        }
+      }
+      return prevFetch(input as Parameters<typeof fetch>[0], init)
+    }) as typeof fetch
+
+    const uncertainRes = await postBatch([
+      { questionId: 'q-conflict-a', rating: 'good', eventId: 'rev-uncertain-1', expectedRevision: 0 },
+    ])
+    assert.equal(uncertainRes.status, 200)
+    const uncertainBody = (await uncertainRes.json()) as {
+      results: Array<{ eventId: string; ok: boolean; status?: number; code?: string }>
+    }
+    assert.equal(uncertainBody.results[0].ok, false)
+    assert.equal(uncertainBody.results[0].status, 503)
+    assert.equal(uncertainBody.results[0].code, 'CONFLICT_OUTCOME_UNCERTAIN')
+  })
+})
+
+function createMockStorageEventTarget(): StorageEventTargetLike & {
+  dispatchStorage: (key: string | null) => void
+  listenerCount: () => number
+} {
+  const listeners = new Set<(event: { key: string | null }) => void>()
+  return {
+    addEventListener(_type, listener) {
+      listeners.add(listener)
+    },
+    removeEventListener(_type, listener) {
+      listeners.delete(listener)
+    },
+    dispatchStorage(key) {
+      for (const listener of listeners) {
+        listener({ key })
+      }
+    },
+    listenerCount: () => listeners.size,
+  }
+}
+
+describe('Cross-Tab Data Integrity, Legacy Migration & Storage Event Sync', () => {
+  it('allows two independent tab controllers sharing storage to enqueue and acknowledge without overwriting or deleting each other', async () => {
+    const sharedStorage = createMemoryStorage()
+    const eventTargetA = createMockStorageEventTarget()
+    const eventTargetB = createMockStorageEventTarget()
+
+    let resolveTabABatch!: (res: Response) => void
+
+    const tabA = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: sharedStorage,
+      storageEventTarget: eventTargetA,
+      debounceMs: 5000,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        return new Promise<Response>((resolve) => {
+          resolveTabABatch = resolve
+          // Ensure Tab A only sends its own event A in this scenario
+          assert.deepEqual(
+            body.events.map((e: { eventId: string }) => e.eventId),
+            ['rev-tab-a']
+          )
+        })
+      }) as typeof fetch,
+    })
+
+    const tabB = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: sharedStorage,
+      storageEventTarget: eventTargetB,
+      debounceMs: 5000,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ userId: 'usr-alice', results: [] }), { status: 200 })) as typeof fetch,
+    })
+
+    // 1. Tab A enqueues event A (written to its own event-scoped key)
+    assert.equal(
+      tabA.enqueue({
+        eventId: 'rev-tab-a',
+        questionId: 'q-1',
+        rating: 'good',
+        expectedRevision: 0,
+        createdAt: '2026-06-01T10:00:00.000Z',
+      }).ok,
+      true
+    )
+
+    // Start flushing Tab A (in flight)
+    const flushAPromise = tabA.flushNow()
+    await new Promise((r) => setTimeout(r, 10))
+
+    // 2. While Tab A is in flight, Tab B (with stale snapshot) enqueues event B
+    assert.equal(
+      tabB.enqueue({
+        eventId: 'rev-tab-b',
+        questionId: 'q-2',
+        rating: 'easy',
+        expectedRevision: 0,
+        createdAt: '2026-06-01T10:00:01.000Z',
+      }).ok,
+      true
+    )
+
+    // Both event keys exist independently in shared storage
+    assert.ok(sharedStorage.getItem(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-a')))
+    assert.ok(sharedStorage.getItem(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-b')))
+
+    // Simulate browser firing storage event to Tab A when Tab B wrote rev-tab-b
+    eventTargetA.dispatchStorage(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-b'))
+    assert.deepEqual(
+      tabA.getSnapshot().pendingEvents.map((e) => e.eventId),
+      ['rev-tab-a', 'rev-tab-b']
+    )
+
+    // 3. Tab A receives server ack for rev-tab-a ONLY -> must NOT delete rev-tab-b!
+    resolveTabABatch(
+      new Response(
+        JSON.stringify({
+          userId: 'usr-alice',
+          results: [{ eventId: 'rev-tab-a', ok: true, duplicate: false, revision: 1 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+    await flushAPromise
+
+    assert.equal(
+      sharedStorage.getItem(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-a')),
+      null,
+      'confirmed event A key removed'
+    )
+    assert.ok(
+      sharedStorage.getItem(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-b')),
+      'Tab B pending event MUST remain intact in storage'
+    )
+
+    // 4. Tab B detects Tab A's removal via browser storage event
+    eventTargetB.dispatchStorage(getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-a'))
+    assert.deepEqual(
+      tabB.getSnapshot().pendingEvents.map((e) => e.eventId),
+      ['rev-tab-b']
+    )
+
+    // 5. Destroy cleans up storage event listeners
+    tabA.destroy()
+    tabB.destroy()
+    assert.equal(eventTargetA.listenerCount(), 0)
+    assert.equal(eventTargetB.listenerCount(), 0)
+  })
+
+  it('migrates legacy V1 envelope safely and idempotently across tabs, and retains legacy envelope if any write fails', () => {
+    const storage = createMemoryStorage()
+    const legacyKey = getPendingRecallReviewsStorageKey('usr-alice')
+
+    // Seed legacy V1 array envelope
+    storage.setItem(
+      legacyKey,
+      JSON.stringify({
+        version: 1,
+        userId: 'usr-alice',
+        events: [
+          {
+            eventId: 'rev-leg-2',
+            questionId: 'q-2',
+            rating: 'hard',
+            expectedRevision: 1,
+            createdAt: '2026-06-01T10:00:02.000Z',
+          },
+          {
+            eventId: 'rev-leg-1',
+            questionId: 'q-1',
+            rating: 'good',
+            expectedRevision: 0,
+            createdAt: '2026-06-01T10:00:01.000Z',
+          },
+        ],
+        updatedAt: '2026-06-01T10:00:02.000Z',
+      })
+    )
+
+    // 1. Simultaneous / repeated migration is idempotent and preserves deterministic order
+    const m1 = migrateLegacyPendingRecallReviews('usr-alice', storage)
+    const m2 = migrateLegacyPendingRecallReviews('usr-alice', storage)
+    assert.equal(m1.failed, false)
+    assert.equal(m1.migrated, 2)
+    assert.equal(m2.failed, false)
+    assert.equal(m2.migrated, 0)
+    assert.equal(storage.getItem(legacyKey), null, 'legacy key removed only after verification')
+
+    const restored = readPendingRecallReviews('usr-alice', storage)
+    assert.deepEqual(
+      restored.map((e) => e.eventId),
+      ['rev-leg-1', 'rev-leg-2']
+    )
+
+    // 2. Failed migration (write failure) retains the original legacy envelope and loses zero events
+    const failingStorage = createMemoryStorage()
+    const legacyKeyBob = getPendingRecallReviewsStorageKey('usr-bob')
+    failingStorage.setItem(
+      legacyKeyBob,
+      JSON.stringify({
+        version: 1,
+        userId: 'usr-bob',
+        events: [
+          {
+            eventId: 'rev-bob-1',
+            questionId: 'q-1',
+            rating: 'good',
+            expectedRevision: 0,
+            createdAt: '2026-06-01T10:00:00.000Z',
+          },
+        ],
+        updatedAt: '2026-06-01T10:00:00.000Z',
+      })
+    )
+    failingStorage.setWriteFailure(new Error('QuotaExceededError'))
+
+    const failedMig = migrateLegacyPendingRecallReviews('usr-bob', failingStorage)
+    assert.equal(failedMig.failed, true)
+    assert.ok(failingStorage.getItem(legacyKeyBob), 'legacy envelope MUST be retained on write failure')
+    assert.deepEqual(
+      readPendingRecallReviews('usr-bob', failingStorage).map((e) => e.eventId),
+      ['rev-bob-1'],
+      'pending events remain readable even when migration failed'
+    )
+
+    // 3. Different users cannot see each other's event-scoped records
+    assert.deepEqual(readPendingRecallReviews('usr-charlie', storage), [])
+  })
+})
+
+describe('Conflict Recovery & Cross-Batch Revision Chaining', () => {
+  it('retries EVENT_PERSISTED_RECONCILIATION_REQUIRED and LOCK_LOST with original eventId, retains uncertain outcomes, and never blindly retries EVENT_ID_CONFLICT', async () => {
+    const storage = createMemoryStorage()
+    const sentEventIds: string[] = []
+    let attempt = 0
+
+    const ctrl = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 2,
+      retryBaseDelayMs: 1,
+      sleepFn: async () => {},
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        attempt += 1
+        const body = JSON.parse(String(init?.body))
+        sentEventIds.push(body.events[0].eventId)
+
+        if (attempt === 1) {
+          return new Response(
+            JSON.stringify({
+              userId: 'usr-alice',
+              results: [
+                {
+                  eventId: 'rev-rec-1',
+                  ok: false,
+                  status: 409,
+                  code: 'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (attempt === 2) {
+          return new Response(
+            JSON.stringify({
+              userId: 'usr-alice',
+              results: [{ eventId: 'rev-rec-1', ok: false, status: 409, code: 'LOCK_LOST' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: 'rev-rec-1', ok: true, duplicate: false, reconciled: true, revision: 3 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    ctrl.enqueue({
+      eventId: 'rev-rec-1',
+      questionId: 'q-1',
+      rating: 'good',
+      expectedRevision: 2,
+    })
+    const snap = await ctrl.flushAll()
+
+    assert.equal(snap.status, 'saved')
+    assert.equal(snap.pendingCount, 0)
+    assert.deepEqual(sentEventIds, ['rev-rec-1', 'rev-rec-1', 'rev-rec-1'])
+    ctrl.destroy()
+
+    // Uncertain outcome after bounded retries retains event in LocalStorage
+    const storageUncertain = createMemoryStorage()
+    let uncertainCalls = 0
+    const ctrlUncertain = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: storageUncertain,
+      debounceMs: 0,
+      maxRetries: 1,
+      sleepFn: async () => {},
+      fetchImpl: (async () => {
+        uncertainCalls += 1
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              { eventId: 'rev-unc-1', ok: false, status: 503, code: 'CONFLICT_OUTCOME_UNCERTAIN' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+    ctrlUncertain.enqueue({
+      eventId: 'rev-unc-1',
+      questionId: 'q-1',
+      rating: 'good',
+      expectedRevision: 2,
+    })
+    await ctrlUncertain.flushAll()
+    assert.equal(uncertainCalls, 2, 'bounded retry (1 initial + 1 retry)')
+    assert.equal(ctrlUncertain.getSnapshot().status, 'not_synced')
+    assert.deepEqual(
+      readPendingRecallReviews('usr-alice', storageUncertain).map((e) => e.eventId),
+      ['rev-unc-1']
+    )
+    ctrlUncertain.destroy()
+
+    // EVENT_ID_CONFLICT remains permanent (1 call only, no retry)
+    const storageIdConf = createMemoryStorage()
+    let idConfCalls = 0
+    const ctrlIdConf = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: storageIdConf,
+      debounceMs: 0,
+      maxRetries: 2,
+      sleepFn: async () => {},
+      fetchImpl: (async () => {
+        idConfCalls += 1
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: 'rev-dup-1', ok: false, status: 409, code: 'EVENT_ID_CONFLICT' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+    ctrlIdConf.enqueue({
+      eventId: 'rev-dup-1',
+      questionId: 'q-1',
+      rating: 'good',
+      expectedRevision: 2,
+    })
+    await ctrlIdConf.flushAll()
+    assert.equal(idConfCalls, 1)
+    assert.equal(ctrlIdConf.getSnapshot().errorCode, 'EVENT_ID_CONFLICT')
+    ctrlIdConf.destroy()
+  })
+
+  it('chains revisions across separate HTTP batches and persists revision updates across controller recreation / page reload', async () => {
+    const storage = createMemoryStorage()
+    const batchesReceived: Array<Array<{ eventId: string; expectedRevision: number }>> = []
+
+    // Seed Events A, B, C for Question X all starting at expectedRevision 5
+    writePendingRecallReviews(
+      'usr-alice',
+      [
+        {
+          eventId: 'rev-x-a',
+          questionId: 'q-x',
+          rating: 'again',
+          expectedRevision: 5,
+          createdAt: '2026-06-01T10:00:01.000Z',
+        },
+        {
+          eventId: 'rev-x-b',
+          questionId: 'q-x',
+          rating: 'hard',
+          expectedRevision: 5,
+          createdAt: '2026-06-01T10:00:02.000Z',
+        },
+        {
+          eventId: 'rev-x-c',
+          questionId: 'q-x',
+          rating: 'good',
+          expectedRevision: 5,
+          createdAt: '2026-06-01T10:00:03.000Z',
+        },
+      ],
+      storage
+    )
+
+    // Batch 1 (Controller 1): A succeeds with rev 6, B fails temporarily, C skipped
+    const ctrl1 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        batchesReceived.push(
+          body.events.map((e: { eventId: string; expectedRevision: number }) => ({
+            eventId: e.eventId,
+            expectedRevision: e.expectedRevision,
+          }))
+        )
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              { eventId: 'rev-x-a', ok: true, duplicate: false, revision: 6 },
+              { eventId: 'rev-x-b', ok: false, status: 503, code: 'LOCK_UNAVAILABLE' },
+              { eventId: 'rev-x-c', ok: false, status: 409, code: 'PRIOR_EVENT_FAILED' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    await ctrl1.recoverPending()
+    ctrl1.destroy()
+
+    // Verify persisted state after Batch 1 (before reload):
+    // - A removed
+    // - B updated to expectedRevision 6
+    // - C NOT updated past unresolved B (still expectedRevision 5)
+    const afterBatch1 = readPendingRecallReviews('usr-alice', storage)
+    assert.deepEqual(
+      afterBatch1.map((e) => ({ eventId: e.eventId, expectedRevision: e.expectedRevision })),
+      [
+        { eventId: 'rev-x-b', expectedRevision: 6 },
+        { eventId: 'rev-x-c', expectedRevision: 5 },
+      ]
+    )
+
+    // Batch 2 (Controller 2 after simulated page reload, batchSize=1 so B and C span separate batches):
+    const ctrl2 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 5000,
+      batchSize: 1,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        batchesReceived.push([{ eventId: ev.eventId, expectedRevision: ev.expectedRevision }])
+        if (ev.eventId === 'rev-x-c') {
+          // Simulate page reload happening before Batch 3 completes
+          return new Response(JSON.stringify({ error: 'Offline' }), { status: 503 })
+        }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              {
+                eventId: ev.eventId,
+                ok: true,
+                duplicate: false,
+                revision: ev.expectedRevision + 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    // Flush Batch 2 (Event B succeeds with rev 7; Event C updated to rev 7 in storage before Batch 3)
+    await ctrl2.flushNow()
+    await new Promise((r) => setTimeout(r, 15))
+    const afterBatch2 = readPendingRecallReviews('usr-alice', storage)
+    assert.deepEqual(
+      afterBatch2.map((e) => ({ eventId: e.eventId, expectedRevision: e.expectedRevision })),
+      [{ eventId: 'rev-x-c', expectedRevision: 7 }]
+    )
+    ctrl2.destroy()
+
+    // Batch 3 (Controller 3 after another reload): sends C with persisted expectedRevision 7 -> rev 8
+    const ctrl3 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      batchSize: 1,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        batchesReceived.push([{ eventId: ev.eventId, expectedRevision: ev.expectedRevision }])
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: ev.eventId, ok: true, duplicate: false, revision: 8 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    const finalSnap = await ctrl3.recoverPending()
+    assert.equal(finalSnap.pendingCount, 0)
+    assert.deepEqual(batchesReceived, [
+      [
+        { eventId: 'rev-x-a', expectedRevision: 5 },
+        { eventId: 'rev-x-b', expectedRevision: 5 },
+        { eventId: 'rev-x-c', expectedRevision: 5 },
+      ],
+      [{ eventId: 'rev-x-b', expectedRevision: 6 }],
+      [{ eventId: 'rev-x-c', expectedRevision: 7 }],
+      [{ eventId: 'rev-x-c', expectedRevision: 7 }],
+    ])
+    ctrl3.destroy()
   })
 })
