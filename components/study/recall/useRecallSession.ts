@@ -17,12 +17,17 @@ import {
   type RecallRemovalEntry,
 } from '../../../lib/study/recall-removal'
 import {
+  createRecallCardRateGuard,
   createRecallReviewSyncController,
   filterPendingReviewedRecallQueue,
+  type RecallCardRateGuard,
+  type RecallCardRateGuardState,
   type RecallReviewSyncController,
 } from '../../../lib/study/recall-review-sync'
 import { getBrowserTimeZone } from '../../../lib/study/timezone'
 import { useRecallBookmarks } from './useRecallBookmarks'
+
+export { createRecallCardRateGuard, type RecallCardRateGuard, type RecallCardRateGuardState }
 
 export type RecallQueueStatus = 'loading' | 'refreshing' | 'error' | 'loaded'
 
@@ -105,9 +110,10 @@ export function useRecallSession({
   const [loadingReveal, setLoadingReveal] = useState(false)
   const [submittingRating, setSubmittingRating] = useState<StudyRating | null>(null)
   const [error, setError] = useState('')
+  const [cardViewId, setCardViewId] = useState(0)
 
-  // Stable eventId per card view so accidental double-clicks or retries stay idempotent
-  const currentEventIdRef = useRef<string>(generateEventId())
+  // Synchronous per-card-view rate lock + eventId/questionId identity guard
+  const cardRateGuardRef = useRef<RecallCardRateGuard>(createRecallCardRateGuard())
   const currentQuestionIdRef = useRef<string | null>(null)
   const hasLoadedOnceRef = useRef(false)
   const activeUserIdRef = useRef<string>(userId)
@@ -147,6 +153,7 @@ export function useRecallSession({
     rateLockRef.current = false
     hasLoadedOnceRef.current = false
     currentQuestionIdRef.current = null
+    setCardViewId(cardRateGuardRef.current.resetForNewCardView(null))
     setLoadingReveal(false)
     setSubmittingRating(null)
     setQueue([])
@@ -202,6 +209,7 @@ export function useRecallSession({
       syncFallbackSeqRef.current += 1
       revealLockRef.current = false
       rateLockRef.current = false
+      setCardViewId(cardRateGuardRef.current.resetForNewCardView(null))
       setQueue([])
       setShowChoices(false)
       setRevealed(null)
@@ -353,7 +361,10 @@ export function useRecallSession({
         )
 
         hasLoadedOnceRef.current = true
-        currentQuestionIdRef.current = data.items[0]?.prompt.questionId ?? null
+        const nextFirstQuestionId = data.items[0]?.prompt.questionId ?? null
+        currentQuestionIdRef.current = nextFirstQuestionId
+        rateLockRef.current = false
+        setCardViewId(cardRateGuardRef.current.resetForNewCardView(nextFirstQuestionId))
         setQueue(data.items)
         setCounts({
           due: data.dueCount,
@@ -364,7 +375,6 @@ export function useRecallSession({
         setCurrentIdx(0)
         setShowChoices(false)
         setRevealed(null)
-        currentEventIdRef.current = generateEventId()
         setQueueStatus('loaded')
 
         const latestReviewSnap = reviewSync.getSnapshot()
@@ -429,6 +439,14 @@ export function useRecallSession({
 
   const currentItem = queue[currentIdx] || null
   currentQuestionIdRef.current = currentItem?.prompt.questionId ?? null
+
+  // Release optimistic rate lock ONLY after React commits the newly advanced cardViewId
+  useEffect(() => {
+    if (!submittingRating && cardRateGuardRef.current.getState().cardViewId === cardViewId) {
+      cardRateGuardRef.current.onCardViewCommitted(cardViewId)
+      rateLockRef.current = false
+    }
+  }, [cardViewId, submittingRating])
 
   const handleReveal = useCallback(async () => {
     if (
@@ -533,23 +551,49 @@ export function useRecallSession({
         return
       }
 
+      // Synchronously acquire both rateLockRef and card-view guard BEFORE enqueueing
+      // so rapid duplicate clicks/keystrokes (even with different ratings) cannot
+      // submit a second event before React commits the next card render.
+      const submission = cardRateGuardRef.current.beginSubmission({
+        expectedCardViewId: cardViewId,
+        questionId: currentItem.prompt.questionId,
+        isRevealed: Boolean(revealed),
+        isRefreshing: false,
+        isAccountMismatch: accountMismatchRef.current,
+        isSubmittingFallback: Boolean(submittingRating),
+      })
+      if (!submission.allowed) {
+        return
+      }
+      rateLockRef.current = true
+
       const requestUserId = userId
       const queueSeqAtStart = queueSeqRef.current
-      const eventId = currentEventIdRef.current
+      const eventId = submission.eventId
       const questionId = currentItem.prompt.questionId
       const expectedRevision = currentItem.revision
       const bucket = currentItem.bucket
       const nextIdx = currentIdx + 1
       const reachedEnd = nextIdx >= queue.length
+      const nextQuestionId = queue[nextIdx]?.prompt.questionId ?? null
 
       // Primary path: durably enqueue in user-scoped LocalStorage outbox and advance immediately
-      const reviewSync = getOrCreateReviewSync(requestUserId)
-      const enqueued = reviewSync.enqueue({
-        eventId,
-        questionId,
-        rating,
-        expectedRevision,
-      })
+      let enqueued: ReturnType<RecallReviewSyncController['enqueue']>
+      let reviewSync: RecallReviewSyncController
+      try {
+        reviewSync = getOrCreateReviewSync(requestUserId)
+        enqueued = reviewSync.enqueue({
+          eventId,
+          questionId,
+          rating,
+          expectedRevision,
+        })
+      } catch (err) {
+        cardRateGuardRef.current.releaseOnFailure()
+        rateLockRef.current = false
+        setError(err instanceof Error ? err.message : 'Failed to save review.')
+        return
+      }
 
       if (enqueued.ok) {
         // Cancel any in-flight reveal for the outgoing card without affecting review sync
@@ -557,6 +601,11 @@ export function useRecallSession({
         revealSeqRef.current += 1
         revealLockRef.current = false
         setLoadingReveal(false)
+
+        // Advance card-view identity synchronously while keeping rateLockRef held until
+        // React commits the next card render (released in the cardViewId effect).
+        const nextViewId = cardRateGuardRef.current.commitOptimisticAdvance(nextQuestionId)
+        currentQuestionIdRef.current = nextQuestionId
 
         setCompletedCount((c) => c + 1)
         setCounts((prev) => ({
@@ -567,8 +616,7 @@ export function useRecallSession({
         setShowChoices(false)
         setRevealed(null)
         setError('')
-        currentEventIdRef.current = generateEventId()
-        currentQuestionIdRef.current = queue[nextIdx]?.prompt.questionId ?? null
+        setCardViewId(nextViewId)
         setCurrentIdx(nextIdx)
 
         // When reaching the end of the current batch, flush pending reviews BEFORE reloading
@@ -588,7 +636,7 @@ export function useRecallSession({
             } else {
               setError(
                 snap.errorMessage ||
-                  'Some reviews could not be saved yet. Your progress is saved locally — refresh to retry.'
+                'Some reviews could not be saved yet. Your progress is saved locally — refresh to retry.'
               )
             }
           })()
@@ -601,9 +649,14 @@ export function useRecallSession({
         return
       }
 
+      if (enqueued.reason === 'destroyed') {
+        cardRateGuardRef.current.releaseOnFailure()
+        rateLockRef.current = false
+        return
+      }
+
       // Safe fallback when durable LocalStorage outbox is unavailable or full:
       // submit synchronously via the existing single-event endpoint so the review is never lost.
-      rateLockRef.current = true
       syncFallbackAbortRef.current?.abort()
       const controller = new AbortController()
       syncFallbackAbortRef.current = controller
@@ -654,6 +707,7 @@ export function useRecallSession({
               ? 'This question was removed from Active Recall on another device or tab. Reloading the latest queue…'
               : 'This card was updated on another device or tab. Reloading the latest queue…'
           )
+          cardRateGuardRef.current.releaseOnFailure()
           rateLockRef.current = false
           setSubmittingRating(null)
           await loadQueueInternal()
@@ -677,6 +731,9 @@ export function useRecallSession({
           return
         }
 
+        const nextViewId = cardRateGuardRef.current.commitOptimisticAdvance(nextQuestionId)
+        currentQuestionIdRef.current = nextQuestionId
+
         setCompletedCount((c) => c + 1)
         setCounts((prev) => ({
           ...prev,
@@ -685,12 +742,10 @@ export function useRecallSession({
         }))
         setShowChoices(false)
         setRevealed(null)
-        currentEventIdRef.current = generateEventId()
-        currentQuestionIdRef.current = queue[nextIdx]?.prompt.questionId ?? null
+        setCardViewId(nextViewId)
         setCurrentIdx(nextIdx)
 
         if (reachedEnd) {
-          rateLockRef.current = false
           setSubmittingRating(null)
           await loadQueueInternal()
           return
@@ -704,16 +759,21 @@ export function useRecallSession({
         ) {
           return
         }
+        cardRateGuardRef.current.releaseOnFailure()
         setError(err instanceof Error ? err.message : 'Failed to save review.')
       } finally {
         if (seq === syncFallbackSeqRef.current) {
-          rateLockRef.current = false
+          if (cardRateGuardRef.current.getState().cardViewId === cardViewId) {
+            cardRateGuardRef.current.releaseOnFailure()
+            rateLockRef.current = false
+          }
           setSubmittingRating(null)
         }
       }
     },
     [
       userId,
+      cardViewId,
       currentItem,
       currentIdx,
       queue,
@@ -746,14 +806,16 @@ export function useRecallSession({
     const result = applyOptimisticRecallRemoval({ queue, currentIdx, counts })
     if (!result.removedItem) return
 
-    currentQuestionIdRef.current = result.queue[result.currentIdx]?.prompt.questionId ?? null
+    const nextRemovedQuestionId = result.queue[result.currentIdx]?.prompt.questionId ?? null
+    currentQuestionIdRef.current = nextRemovedQuestionId
+    rateLockRef.current = false
+    setCardViewId(cardRateGuardRef.current.resetForNewCardView(nextRemovedQuestionId))
     setQueue(result.queue)
     setCurrentIdx(result.currentIdx)
     setCounts(result.counts)
     setShowChoices(false)
     setRevealed(null)
     setError('')
-    currentEventIdRef.current = generateEventId()
 
     const { examId, questionId } = result.removedItem.prompt
     enqueueRemoval(examId, questionId, result.removedItem.bucket)

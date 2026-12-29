@@ -95,6 +95,15 @@ async function mapEventError(
     // without exposing sensitive details about other users' events.
     try {
       const existingEvent = await repos.reviewEvents.findByEventId(eventId)
+      const validExpectedRev =
+        Number.isSafeInteger(err.expectedRevision) && err.expectedRevision >= 0
+          ? err.expectedRevision
+          : undefined
+      const validActualRev =
+        Number.isSafeInteger(err.actualRevision) && err.actualRevision >= 0
+          ? err.actualRevision
+          : undefined
+
       if (existingEvent) {
         if (
           existingEvent.userId === userId &&
@@ -107,8 +116,8 @@ async function mapEventError(
             status: 409,
             code: 'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
             error: 'Review was recorded and requires card state reconciliation. Retrying.',
-            expectedRevision: err.expectedRevision,
-            actualRevision: err.actualRevision,
+            expectedRevision: validExpectedRev,
+            actualRevision: validActualRev,
           }
         }
         return {
@@ -126,8 +135,8 @@ async function mapEventError(
         status: 409,
         code: 'REVISION_STALE_BEFORE_APPEND',
         error: 'This card was updated on another device or tab. Please refresh the queue.',
-        expectedRevision: err.expectedRevision,
-        actualRevision: err.actualRevision,
+        expectedRevision: validExpectedRev,
+        actualRevision: validActualRev,
       }
     } catch {
       // Checking event existence failed: treat outcome as uncertain/transient so the

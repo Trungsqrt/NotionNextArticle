@@ -6,15 +6,19 @@ import type { StorageLike } from '../../lib/study/local-progress/storage'
 import type { RecallQueueResponse } from '../../lib/study/services/recall-service'
 import type { StudyQuestion } from '../../lib/study/types'
 import {
+  createRecallCardRateGuard,
   createRecallReviewSyncController,
   filterPendingReviewedRecallQueue,
   getPendingRecallReviewEventStorageKey,
   getPendingRecallReviewsStorageKey,
+  getRecallReviewOutboxLockName,
+  isValidRevisionNumber,
   migrateLegacyPendingRecallReviews,
   readPendingRecallReviews,
   writePendingRecallReviews,
   type RecallReviewSyncSnapshot,
   type StorageEventTargetLike,
+  type WebLocksLike,
 } from '../../lib/study/recall-review-sync'
 import { signSessionToken } from '../../lib/study/auth/crypto'
 import {
@@ -2223,5 +2227,840 @@ describe('Conflict Recovery & Cross-Batch Revision Chaining', () => {
       [{ eventId: 'rev-x-c', expectedRevision: 7 }],
     ])
     ctrl3.destroy()
+  })
+})
+
+describe('Active Recall Asynchronous Reliability Fixes (Tasks 1–5 Regression Suite)', () => {
+  it('1 & 2. two rapid rating callbacks on the same card (including different ratings) create exactly one review event and one card transition', () => {
+    const storage = createMemoryStorage()
+    let idSeq = 0
+    const guard = createRecallCardRateGuard(() => `rev-seq-${++idSeq}`)
+    const view1 = guard.resetForNewCardView('q-card-1')
+
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 5000,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ userId: 'usr-alice', results: [] }), {
+          status: 200,
+        })) as typeof fetch,
+    })
+
+    const submittedRatings: Array<{ eventId: string; questionId: string; rating: string }> = []
+    let optimisticTransitions = 0
+    let pendingCommittedViewId: number | null = null
+
+    // Simulate two rapid callbacks captured from the same React render before commit
+    const triggerRapidRate = (rating: 'again' | 'hard' | 'good' | 'easy') => {
+      const attempt = guard.beginSubmission({
+        expectedCardViewId: view1,
+        questionId: 'q-card-1',
+        isRevealed: true,
+        isRefreshing: false,
+        isAccountMismatch: false,
+        isSubmittingFallback: false,
+      })
+      if (!attempt.allowed) return false
+
+      controller.enqueue({
+        eventId: attempt.eventId,
+        questionId: 'q-card-1',
+        rating,
+        expectedRevision: 2,
+      })
+      submittedRatings.push({
+        eventId: attempt.eventId,
+        questionId: 'q-card-1',
+        rating,
+      })
+      pendingCommittedViewId = guard.commitOptimisticAdvance('q-card-2')
+      optimisticTransitions += 1
+      return true
+    }
+
+    // Same-frame rapid clicks with the same rating AND a different rating
+    assert.equal(triggerRapidRate('good'), true)
+    assert.equal(triggerRapidRate('good'), false)
+    assert.equal(triggerRapidRate('easy'), false)
+
+    assert.equal(optimisticTransitions, 1)
+    assert.equal(submittedRatings.length, 1)
+    assert.equal(submittedRatings[0].rating, 'good')
+    assert.equal(submittedRatings[0].eventId, 'rev-seq-2')
+
+    const persisted = readPendingRecallReviews('usr-alice', storage)
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].eventId, 'rev-seq-2')
+    assert.equal(persisted[0].rating, 'good')
+
+    // Even after React commits the next card view, a stale callback referencing view1 / q-card-1
+    // MUST still be rejected and cannot reuse the newly generated eventId against the old card
+    assert.notEqual(pendingCommittedViewId, null)
+    guard.onCardViewCommitted(pendingCommittedViewId!)
+    assert.equal(triggerRapidRate('again'), false)
+    assert.equal(readPendingRecallReviews('usr-alice', storage).length, 1)
+
+    // Verify useRecallSession.ts acquires rateLockRef synchronously before reviewSync.enqueue
+    const hookSource = readFileSync(
+      resolve(process.cwd(), 'components/study/recall/useRecallSession.ts'),
+      'utf8'
+    )
+    const lockIdx = hookSource.indexOf('rateLockRef.current = true')
+    const enqueueIdx = hookSource.indexOf('reviewSync.enqueue(')
+    assert.ok(lockIdx > 0, 'Expected rateLockRef.current = true in useRecallSession.ts')
+    assert.ok(enqueueIdx > lockIdx, 'rateLockRef.current = true must be acquired before reviewSync.enqueue()')
+
+    controller.destroy()
+  })
+
+  it('3. the submission lock stays active during optimistic transition and releases correctly after commit or failure', () => {
+    let idSeq = 0
+    const guard = createRecallCardRateGuard(() => `rev-lock-${++idSeq}`)
+    const view1 = guard.resetForNewCardView('q-1')
+
+    // First card submission acquires lock
+    const first = guard.beginSubmission({
+      expectedCardViewId: view1,
+      questionId: 'q-1',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(first.allowed, true)
+    assert.equal(guard.getState().locked, true)
+
+    // Advance optimistically to q-2: lock MUST remain true until React commits view2
+    const view2 = guard.commitOptimisticAdvance('q-2')
+    assert.equal(guard.getState().locked, true)
+    assert.equal(
+      guard.beginSubmission({
+        expectedCardViewId: view2,
+        questionId: 'q-2',
+        isRevealed: true,
+        isRefreshing: false,
+        isAccountMismatch: false,
+        isSubmittingFallback: false,
+      }).allowed,
+      false
+    )
+
+    // Stale commit notification for view1 must NOT unlock view2
+    guard.onCardViewCommitted(view1)
+    assert.equal(guard.getState().locked, true)
+
+    // Matching commit notification for view2 unlocks q-2
+    guard.onCardViewCommitted(view2)
+    assert.equal(guard.getState().locked, false)
+
+    const second = guard.beginSubmission({
+      expectedCardViewId: view2,
+      questionId: 'q-2',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(second.allowed, true)
+    if (first.allowed && second.allowed) {
+      assert.notEqual(second.eventId, first.eventId)
+    }
+
+    // Failure path releases lock so retry on same card view is possible
+    guard.releaseOnFailure()
+    assert.equal(guard.getState().locked, false)
+    const retrySecond = guard.beginSubmission({
+      expectedCardViewId: view2,
+      questionId: 'q-2',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(retrySecond.allowed, true)
+    if (second.allowed && retrySecond.allowed) {
+      assert.equal(retrySecond.eventId, second.eventId)
+    }
+  })
+
+  it('4. rebases a stale pre-append revision (REVISION_STALE_BEFORE_APPEND) to the same LocalStorage record and retries with the original immutable eventId', async () => {
+    const storage = createMemoryStorage()
+    const sentRequests: Array<Array<{ eventId: string; expectedRevision: number }>> = []
+    let attempt = 0
+
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 3,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        attempt += 1
+        const body = JSON.parse(String(init?.body))
+        const events = body.events as Array<{ eventId: string; expectedRevision: number }>
+        sentRequests.push(
+          events.map((e) => ({ eventId: e.eventId, expectedRevision: e.expectedRevision }))
+        )
+
+        if (attempt === 1) {
+          return new Response(
+            JSON.stringify({
+              userId: 'usr-alice',
+              results: [
+                {
+                  eventId: events[0].eventId,
+                  ok: false,
+                  status: 409,
+                  code: 'REVISION_STALE_BEFORE_APPEND',
+                  error: 'Card state changed on another device.',
+                  expectedRevision: 2,
+                  actualRevision: 5,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              {
+                eventId: events[0].eventId,
+                ok: true,
+                duplicate: false,
+                revision: 6,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    controller.enqueue({
+      eventId: 'rev-rebase-orig-1',
+      questionId: 'q-rebase-1',
+      rating: 'good',
+      expectedRevision: 2,
+    })
+
+    const snap = await controller.flushAll()
+    assert.equal(snap.status, 'saved')
+    assert.equal(snap.pendingCount, 0)
+    assert.equal(readPendingRecallReviews('usr-alice', storage).length, 0)
+
+    // Exact same immutable eventId retried with rebased expectedRevision 5
+    assert.deepEqual(sentRequests, [
+      [{ eventId: 'rev-rebase-orig-1', expectedRevision: 2 }],
+      [{ eventId: 'rev-rebase-orig-1', expectedRevision: 5 }],
+    ])
+
+    controller.destroy()
+  })
+
+  it('5. stops repeated stale revision conflicts after maxRetries and never downgrades or blindly retries unchanged stale revisions', async () => {
+    const storage = createMemoryStorage()
+    const sentRevisions: number[] = []
+    let serverRev = 3
+
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 2,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        sentRevisions.push(ev.expectedRevision)
+        serverRev += 1
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              {
+                eventId: ev.eventId,
+                ok: false,
+                status: 409,
+                code: 'REVISION_STALE_BEFORE_APPEND',
+                error: 'Still stale.',
+                expectedRevision: ev.expectedRevision,
+                actualRevision: serverRev,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    controller.enqueue({
+      eventId: 'rev-stale-bound-1',
+      questionId: 'q-stale-bound',
+      rating: 'hard',
+      expectedRevision: 2,
+    })
+
+    const snap = await controller.flushAll()
+    // 1 initial attempt + 2 bounded retries = 3 total attempts
+    assert.equal(sentRevisions.length, 3)
+    assert.deepEqual(sentRevisions, [2, 4, 5])
+    assert.equal(snap.status, 'not_synced')
+    assert.equal(snap.pendingCount, 1)
+
+    // Event is retained in LocalStorage with the latest valid rebased revision (5), not downgraded
+    const persisted = readPendingRecallReviews('usr-alice', storage)
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].eventId, 'rev-stale-bound-1')
+    assert.equal(persisted[0].expectedRevision, 5)
+    controller.destroy()
+
+    // Now verify an unchanged/lower actualRevision is NEVER retried blindly and NEVER downgraded
+    const storage2 = createMemoryStorage()
+    let unchangedAttempts = 0
+    const controller2 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: storage2,
+      debounceMs: 0,
+      maxRetries: 3,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        unchangedAttempts += 1
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [
+              {
+                eventId: ev.eventId,
+                ok: false,
+                status: 409,
+                code: 'REVISION_STALE_BEFORE_APPEND',
+                error: 'Unchanged revision.',
+                expectedRevision: 5,
+                actualRevision: 4, // lower than 5 -> must NOT downgrade or retry
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    controller2.enqueue({
+      eventId: 'rev-no-downgrade',
+      questionId: 'q-no-downgrade',
+      rating: 'good',
+      expectedRevision: 5,
+    })
+
+    const snap2 = await controller2.flushAll()
+    assert.equal(unchangedAttempts, 1)
+    assert.equal(snap2.status, 'not_synced')
+    const persisted2 = readPendingRecallReviews('usr-alice', storage2)
+    assert.equal(persisted2[0].expectedRevision, 5)
+    controller2.destroy()
+  })
+
+  it('6 & 7. an unrecoverable event blocks later events for the same question without blocking unrelated questions, avoids repeated retries in the same cycle, and reports not_synced', async () => {
+    const storage = createMemoryStorage()
+    const batchesSent: Array<string[]> = []
+    let allowBlockedRecovery = false
+
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 5000,
+      batchSize: 2,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const events = body.events as Array<{ eventId: string; questionId: string; expectedRevision: number }>
+        batchesSent.push(events.map((e) => e.eventId))
+
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: events.map((ev) => {
+              if (ev.eventId === 'rev-bad-1' && !allowBlockedRecovery) {
+                return {
+                  eventId: ev.eventId,
+                  ok: false,
+                  status: 409,
+                  code: 'QUESTION_NOT_BOOKMARKED',
+                  error: 'Question was unbookmarked.',
+                }
+              }
+              return {
+                eventId: ev.eventId,
+                ok: true,
+                duplicate: false,
+                revision: ev.expectedRevision + 1,
+              }
+            }),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    // Enqueue:
+    // - rev-bad-1 (q-bad, will fail permanently)
+    // - rev-good-1 (q-good-1, unrelated -> should succeed in batch 1)
+    // - rev-bad-2 (q-bad, later event for same failed question -> MUST stay blocked!)
+    // - rev-good-2 (q-good-2, unrelated -> MUST still sync in batch 2!)
+    controller.enqueue({ eventId: 'rev-bad-1', questionId: 'q-bad', rating: 'again', expectedRevision: 1 })
+    controller.enqueue({ eventId: 'rev-good-1', questionId: 'q-good-1', rating: 'good', expectedRevision: 1 })
+    controller.enqueue({ eventId: 'rev-bad-2', questionId: 'q-bad', rating: 'good', expectedRevision: 1 })
+    controller.enqueue({ eventId: 'rev-good-2', questionId: 'q-good-2', rating: 'easy', expectedRevision: 2 })
+
+    const snap = await controller.flushAll()
+
+    // Batch 1 sends [rev-bad-1, rev-good-1].
+    // Batch 2 skips rev-bad-1 (blocked) AND rev-bad-2 (same question q-bad), and syncs [rev-good-2]!
+    assert.deepEqual(batchesSent, [
+      ['rev-bad-1', 'rev-good-1'],
+      ['rev-good-2'],
+    ])
+
+    // Unresolved events remain preserved in LocalStorage, and status MUST be 'not_synced'
+    assert.equal(snap.status, 'not_synced')
+    assert.equal(snap.pendingCount, 2)
+    const remaining = readPendingRecallReviews('usr-alice', storage)
+    assert.deepEqual(
+      remaining.map((e) => e.eventId),
+      ['rev-bad-1', 'rev-bad-2']
+    )
+
+    // Explicit retry later clears blocks and recovers rev-bad-1 -> chains revision -> rev-bad-2
+    allowBlockedRecovery = true
+    const recoveredSnap = await controller.retry()
+    assert.equal(recoveredSnap.status, 'saved')
+    assert.equal(recoveredSnap.pendingCount, 0)
+    assert.equal(readPendingRecallReviews('usr-alice', storage).length, 0)
+    controller.destroy()
+  })
+
+  it('8. prevents delayed lower-revision acknowledgements from overwriting higher persisted revisions and runs Web Locks around storage mutations without holding locks across network calls', async () => {
+    const storage = createMemoryStorage()
+    const lockEvents: string[] = []
+    let activeLockCount = 0
+    let lockHeldDuringFetch = false
+
+    const mockWebLocks: WebLocksLike = {
+      async request<T>(
+        name: string,
+        optionsOrCallback: { mode?: 'exclusive' | 'shared' } | ((lock: unknown) => Promise<T> | T),
+        maybeCallback?: (lock: unknown) => Promise<T> | T
+      ): Promise<T> {
+        const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
+        assert.equal(name, getRecallReviewOutboxLockName('usr-alice'))
+        activeLockCount += 1
+        lockEvents.push('acquire')
+        try {
+          return await callback({ name })
+        } finally {
+          activeLockCount -= 1
+          lockEvents.push('release')
+        }
+      },
+    }
+
+    let resolveBatch!: (res: Response) => void
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 5000,
+      batchSize: 1,
+      webLocks: mockWebLocks,
+      fetchImpl: (async () => {
+        if (activeLockCount > 0) {
+          lockHeldDuringFetch = true
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch = resolve
+        })
+      }) as typeof fetch,
+    })
+
+    // Enqueue Event A (expectedRevision 5) and Event B (same question, expectedRevision 5)
+    controller.enqueue({ eventId: 'rev-mono-a', questionId: 'q-mono', rating: 'good', expectedRevision: 5 })
+    controller.enqueue({ eventId: 'rev-mono-b', questionId: 'q-mono', rating: 'easy', expectedRevision: 5 })
+
+    // Start flushing Event A (in-flight)
+    const flushPromise = controller.flushNow()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(lockHeldDuringFetch, false, 'Web Lock must NEVER be held across network fetch')
+
+    // While Event A's acknowledgement (rev 6) is still in flight, another tab advances Event B to rev 7 in storage
+    const eventBKey = getPendingRecallReviewEventStorageKey('usr-alice', 'rev-mono-b')
+    const rawB = JSON.parse(storage.getItem(eventBKey)!)
+    rawB.expectedRevision = 7
+    storage.setItem(eventBKey, JSON.stringify(rawB))
+
+    // Now delayed acknowledgement for Event A arrives with revision 6
+    resolveBatch(
+      new Response(
+        JSON.stringify({
+          userId: 'usr-alice',
+          results: [{ eventId: 'rev-mono-a', ok: true, duplicate: false, revision: 6 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+
+    await flushPromise
+
+    // Event A is deleted, and Event B MUST retain revision 7 (delayed rev 6 MUST NOT roll it back!)
+    const persisted = readPendingRecallReviews('usr-alice', storage)
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].eventId, 'rev-mono-b')
+    assert.equal(persisted[0].expectedRevision, 7)
+    assert.ok(lockEvents.includes('acquire'), 'Expected Web Lock to be acquired for storage mutation')
+    assert.equal(activeLockCount, 0, 'Expected Web Lock to be released after storage mutation')
+    controller.destroy()
+
+    // Also verify safe fallback when Web Locks is unavailable (`webLocks: null`)
+    const storageFallback = createMemoryStorage()
+    const ctrlFallback = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage: storageFallback,
+      debounceMs: 0,
+      batchSize: 1,
+      webLocks: null,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        if (ev.eventId === 'rev-fb-a') {
+          // Simulate concurrent tab advancing rev-fb-b to revision 9 before ack arrives
+          const keyB = getPendingRecallReviewEventStorageKey('usr-alice', 'rev-fb-b')
+          const recB = JSON.parse(storageFallback.getItem(keyB)!)
+          recB.expectedRevision = 9
+          storageFallback.setItem(keyB, JSON.stringify(recB))
+        }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: ev.eventId, ok: true, duplicate: false, revision: 6 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    ctrlFallback.enqueue({ eventId: 'rev-fb-a', questionId: 'q-fb', rating: 'good', expectedRevision: 5 })
+    ctrlFallback.enqueue({ eventId: 'rev-fb-b', questionId: 'q-fb', rating: 'good', expectedRevision: 5 })
+    await ctrlFallback.flushNow()
+
+    const fallbackPersisted = readPendingRecallReviews('usr-alice', storageFallback)
+    assert.equal(fallbackPersisted.length, 1)
+    assert.equal(fallbackPersisted[0].eventId, 'rev-fb-b')
+    assert.equal(fallbackPersisted[0].expectedRevision, 9)
+    ctrlFallback.destroy()
+  })
+
+  it('9. strictly validates ok:true revisions — missing, negative, fractional, non-finite, and non-numeric revisions never delete pending events or report saved', async () => {
+    assert.equal(isValidRevisionNumber(0), true)
+    assert.equal(isValidRevisionNumber(42), true)
+    assert.equal(isValidRevisionNumber(-1), false)
+    assert.equal(isValidRevisionNumber(1.5), false)
+    assert.equal(isValidRevisionNumber(Number.NaN), false)
+    assert.equal(isValidRevisionNumber(Number.POSITIVE_INFINITY), false)
+    assert.equal(isValidRevisionNumber('3'), false)
+    assert.equal(isValidRevisionNumber(undefined), false)
+
+    const invalidRevisions: Array<unknown> = [undefined, null, -1, 1.5, '2', 'NaN']
+
+    for (let i = 0; i < invalidRevisions.length; i += 1) {
+      const badRev = invalidRevisions[i]
+      const storage = createMemoryStorage()
+      const controller = createRecallReviewSyncController({
+        userId: 'usr-alice',
+        storage,
+        debounceMs: 0,
+        maxRetries: 0,
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body))
+          const ev = body.events[0] as { eventId: string }
+          const resultPayload: Record<string, unknown> = {
+            eventId: ev.eventId,
+            ok: true,
+            duplicate: false,
+          }
+          if (badRev !== undefined) {
+            resultPayload.revision = badRev
+          }
+          return new Response(
+            JSON.stringify({ userId: 'usr-alice', results: [resultPayload] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }) as typeof fetch,
+      })
+
+      controller.enqueue({
+        eventId: `rev-bad-ack-${i}`,
+        questionId: `q-bad-ack-${i}`,
+        rating: 'good',
+        expectedRevision: 3,
+      })
+      // Also enqueue a second event for the same question to ensure invalid revision is NOT chained
+      controller.enqueue({
+        eventId: `rev-bad-ack-next-${i}`,
+        questionId: `q-bad-ack-${i}`,
+        rating: 'easy',
+        expectedRevision: 3,
+      })
+
+      const snap = await controller.flushNow()
+      assert.equal(snap.status, 'not_synced', `Expected not_synced for invalid revision ${String(badRev)}`)
+      const persisted = readPendingRecallReviews('usr-alice', storage)
+      assert.equal(persisted.length, 2, `Pending events must NOT be deleted for invalid revision ${String(badRev)}`)
+      assert.equal(persisted[0].eventId, `rev-bad-ack-${i}`)
+      assert.equal(persisted[1].expectedRevision, 3, 'Invalid revision must NOT be used for chaining')
+      controller.destroy()
+    }
+  })
+
+  it('10. cross-tab acknowledgement preserves other pending events in LocalStorage', async () => {
+    const storage = createMemoryStorage()
+    const listeners = new Set<(event: { key: string | null }) => void>()
+    const eventTarget: StorageEventTargetLike = {
+      addEventListener(_type, listener) {
+        listeners.add(listener)
+      },
+      removeEventListener(_type, listener) {
+        listeners.delete(listener)
+      },
+    }
+
+    // Tab A has q-1, Tab B has q-2
+    const tabA = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      storageEventTarget: eventTarget,
+      debounceMs: 5000,
+      batchSize: 1,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: ev.eventId, ok: true, duplicate: false, revision: ev.expectedRevision + 1 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    const tabB = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      storageEventTarget: eventTarget,
+      debounceMs: 5000,
+      batchSize: 1,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ userId: 'usr-alice', results: [] }), { status: 200 })) as typeof fetch,
+    })
+
+    tabA.enqueue({ eventId: 'rev-tab-a', questionId: 'q-tab-a', rating: 'good', expectedRevision: 1 })
+    tabB.enqueue({ eventId: 'rev-tab-b', questionId: 'q-tab-b', rating: 'hard', expectedRevision: 2 })
+
+    // Tab A flushes ONLY its first event (rev-tab-a)
+    await tabA.flushNow()
+
+    // Notify Tab B of storage change
+    const keyA = getPendingRecallReviewEventStorageKey('usr-alice', 'rev-tab-a')
+    for (const listener of listeners) {
+      listener({ key: keyA })
+    }
+
+    // rev-tab-b MUST remain preserved in storage and visible in both tabs
+    const persisted = readPendingRecallReviews('usr-alice', storage)
+    assert.deepEqual(
+      persisted.map((e) => e.eventId),
+      ['rev-tab-b']
+    )
+    assert.equal(tabB.getSnapshot().pendingCount, 1)
+
+    tabA.destroy()
+    tabB.destroy()
+  })
+
+  it('11. preserves existing post-append reconciliation (EVENT_PERSISTED_RECONCILIATION_REQUIRED) and uncertain-outcome (CONFLICT_OUTCOME_UNCERTAIN) recovery with original eventId', async () => {
+    const storage = createMemoryStorage()
+    const sentEvents: Array<{ eventId: string; expectedRevision: number }> = []
+    let callCount = 0
+
+    const controller = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 3,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        callCount += 1
+        const body = JSON.parse(String(init?.body))
+        const ev = body.events[0] as { eventId: string; expectedRevision: number }
+        sentEvents.push({ eventId: ev.eventId, expectedRevision: ev.expectedRevision })
+
+        if (callCount === 1) {
+          // Post-append reconciliation conflict: MUST NOT rebase expectedRevision; retry with original eventId
+          return new Response(
+            JSON.stringify({
+              userId: 'usr-alice',
+              results: [
+                {
+                  eventId: ev.eventId,
+                  ok: false,
+                  status: 409,
+                  code: 'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
+                  error: 'Reconciling card state.',
+                  expectedRevision: 3,
+                  actualRevision: 4,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        if (callCount === 2) {
+          // Uncertain outcome: MUST retry with same eventId and original expectedRevision
+          return new Response(
+            JSON.stringify({
+              userId: 'usr-alice',
+              results: [
+                {
+                  eventId: ev.eventId,
+                  ok: false,
+                  status: 503,
+                  code: 'CONFLICT_OUTCOME_UNCERTAIN',
+                  error: 'Outcome uncertain.',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: [{ eventId: ev.eventId, ok: true, duplicate: true, revision: 4 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    controller.enqueue({
+      eventId: 'rev-post-append-1',
+      questionId: 'q-post-append',
+      rating: 'good',
+      expectedRevision: 3,
+    })
+
+    const snap = await controller.flushAll()
+    assert.equal(snap.status, 'saved')
+    assert.equal(snap.pendingCount, 0)
+    // Original eventId AND original expectedRevision (3) preserved across post-append & uncertain retries
+    assert.deepEqual(sentEvents, [
+      { eventId: 'rev-post-append-1', expectedRevision: 3 },
+      { eventId: 'rev-post-append-1', expectedRevision: 3 },
+      { eventId: 'rev-post-append-1', expectedRevision: 3 },
+    ])
+    controller.destroy()
+  })
+
+  it('12. reload recovery preserves unresolved events (including blocked and rebased events) across controller restart', async () => {
+    const storage = createMemoryStorage()
+
+    // Session 1: q-stale gets rebased to rev 4 then fails offline; q-blocked fails permanently
+    let session1Calls = 0
+    const ctrl1 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 5000,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        session1Calls += 1
+        const body = JSON.parse(String(init?.body))
+        const events = body.events as Array<{ eventId: string }>
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: events.map((ev) => {
+              if (ev.eventId === 'rev-reload-stale') {
+                return {
+                  eventId: ev.eventId,
+                  ok: false,
+                  status: 409,
+                  code: 'REVISION_STALE_BEFORE_APPEND',
+                  expectedRevision: 1,
+                  actualRevision: 4,
+                }
+              }
+              return {
+                eventId: ev.eventId,
+                ok: false,
+                status: 409,
+                code: 'QUESTION_NOT_BOOKMARKED',
+              }
+            }),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    ctrl1.enqueue({ eventId: 'rev-reload-stale', questionId: 'q-reload-stale', rating: 'good', expectedRevision: 1 })
+    ctrl1.enqueue({ eventId: 'rev-reload-blocked', questionId: 'q-reload-blocked', rating: 'hard', expectedRevision: 2 })
+    const snap1 = await ctrl1.flushAll()
+    assert.equal(session1Calls, 1)
+    assert.equal(snap1.status, 'not_synced')
+    assert.equal(snap1.pendingCount, 2)
+    ctrl1.destroy()
+
+    // Simulate page reload: mount a brand-new controller against the same storage
+    const recoveredSent: Array<{ eventId: string; expectedRevision: number }> = []
+    const ctrl2 = createRecallReviewSyncController({
+      userId: 'usr-alice',
+      storage,
+      debounceMs: 0,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        const events = body.events as Array<{ eventId: string; expectedRevision: number }>
+        for (const ev of events) {
+          recoveredSent.push({ eventId: ev.eventId, expectedRevision: ev.expectedRevision })
+        }
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            results: events.map((ev) => ({
+              eventId: ev.eventId,
+              ok: true,
+              duplicate: false,
+              revision: ev.expectedRevision + 1,
+            })),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    // Both unresolved events survived reload, and rev-reload-stale kept its rebased expectedRevision (4)
+    assert.equal(ctrl2.getSnapshot().pendingCount, 2)
+    const snap2 = await ctrl2.recoverPending()
+    assert.equal(snap2.status, 'saved')
+    assert.equal(snap2.pendingCount, 0)
+    assert.deepEqual(recoveredSent, [
+      { eventId: 'rev-reload-stale', expectedRevision: 4 },
+      { eventId: 'rev-reload-blocked', expectedRevision: 2 },
+    ])
+    ctrl2.destroy()
   })
 })

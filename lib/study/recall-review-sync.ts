@@ -122,9 +122,19 @@ export interface RecallReviewBatchEventResult {
   duplicate?: boolean
   reconciled?: boolean
   revision?: number
+  expectedRevision?: number
+  actualRevision?: number
   status?: number
   code?: string
   error?: string
+}
+
+export interface WebLocksLike {
+  request<T>(
+    name: string,
+    options: { mode?: 'exclusive' | 'shared' },
+    callback: () => Promise<T> | T
+  ): Promise<T>
 }
 
 export interface RecallReviewSyncSnapshot {
@@ -150,6 +160,8 @@ export interface RecallReviewSyncControllerOptions {
   storage?: StorageLike | null
   /** Optional target for `storage` events (defaults to `globalThis.window` when available) */
   storageEventTarget?: StorageEventTargetLike | null
+  /** Optional Web Locks API implementation for testing (defaults to `navigator.locks` when supported) */
+  webLocks?: WebLocksLike | null
   /** Debounce window before flushing queued reviews (default: 250ms) */
   debounceMs?: number
   /** Maximum coalesce delay before flushing continuous ratings (default: 1000ms) */
@@ -225,6 +237,15 @@ export function getPendingRecallReviewEventStorageKey(
   eventId: string
 ): string {
   return `${getPendingRecallReviewEventPrefix(userId)}${encodeURIComponent(eventId.trim())}`
+}
+
+/** Per-user Web Lock name scoped strictly to the Active Recall review outbox */
+export function getRecallReviewOutboxLockName(userId: string): string {
+  return `study-v1:u:${encodeURIComponent(userId.trim())}:recall-review-outbox`
+}
+
+export function isValidRevisionNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
 function comparePendingEvents(a: PendingRecallReviewEvent, b: PendingRecallReviewEvent): number {
@@ -509,10 +530,54 @@ export function writePendingRecallReviews(
 }
 
 /**
+ * Re-reads the latest persisted event record immediately before updating its
+ * `expectedRevision`, enforcing strictly monotonic updates so a delayed lower
+ * revision can never overwrite a higher persisted revision or resurrect a
+ * deleted event.
+ */
+function updatePendingEventRevisionMonotonic(
+  userId: string,
+  eventId: string,
+  nextRevision: number,
+  storage: StorageLike | null
+): boolean {
+  const cleanUser = normalizeId(userId)
+  const cleanEventId = normalizeId(eventId)
+  if (!cleanUser || !cleanEventId || !storage || !isValidRevisionNumber(nextRevision)) {
+    return false
+  }
+
+  const key = getPendingRecallReviewEventStorageKey(cleanUser, cleanEventId)
+  const latestPersisted = validateStoredEventRecord(
+    safeReadJson(key, storage),
+    cleanUser,
+    cleanEventId
+  )
+  if (!latestPersisted) {
+    // Event was already confirmed and removed (e.g., by another tab)
+    return false
+  }
+  if (nextRevision <= latestPersisted.expectedRevision) {
+    // Strictly monotonic: never downgrade or rewrite with an equal/older revision
+    return false
+  }
+
+  const updatedEvent: PendingRecallReviewEvent = Object.freeze({
+    eventId: latestPersisted.eventId,
+    questionId: latestPersisted.questionId,
+    rating: latestPersisted.rating,
+    expectedRevision: nextRevision,
+    createdAt: latestPersisted.createdAt,
+  })
+  return writePendingRecallReviewEvent(cleanUser, updatedEvent, storage)
+}
+
+/**
  * Updates ONLY the immediate next unresolved pending event for each question whose
  * earlier review was confirmed with `newRevision`, persisting the updated record to
  * its event-scoped storage key BEFORE any retry or subsequent batch.
- * Never updates later events past an unresolved earlier event for the same question.
+ * Never updates later events past an unresolved earlier event for the same question,
+ * and never downgrades an already higher persisted revision.
  */
 function persistChainedRevisionsForNextEvents(
   userId: string,
@@ -528,19 +593,10 @@ function persistChainedRevisionsForNextEvents(
   for (const ev of orderedRemaining) {
     if (updatedQuestions.has(ev.questionId)) continue
     const confirmedRev = confirmedRevisionByQuestion.get(ev.questionId)
-    if (confirmedRev === undefined) continue
+    if (!isValidRevisionNumber(confirmedRev)) continue
 
     updatedQuestions.add(ev.questionId)
-    if (ev.expectedRevision === confirmedRev) continue
-
-    const updatedEvent: PendingRecallReviewEvent = Object.freeze({
-      eventId: ev.eventId,
-      questionId: ev.questionId,
-      rating: ev.rating,
-      expectedRevision: confirmedRev,
-      createdAt: ev.createdAt,
-    })
-    writePendingRecallReviewEvent(userId, updatedEvent, storage)
+    updatePendingEventRevisionMonotonic(userId, ev.eventId, confirmedRev, storage)
   }
 }
 
@@ -663,7 +719,13 @@ function validateBatchApiPayload(
       ok: entry.ok,
       duplicate: typeof entry.duplicate === 'boolean' ? entry.duplicate : undefined,
       reconciled: typeof entry.reconciled === 'boolean' ? entry.reconciled : undefined,
-      revision: typeof entry.revision === 'number' ? entry.revision : undefined,
+      revision: isValidRevisionNumber(entry.revision) ? entry.revision : undefined,
+      expectedRevision: isValidRevisionNumber(entry.expectedRevision)
+        ? entry.expectedRevision
+        : undefined,
+      actualRevision: isValidRevisionNumber(entry.actualRevision)
+        ? entry.actualRevision
+        : undefined,
       status: typeof entry.status === 'number' ? entry.status : undefined,
       code: typeof entry.code === 'string' ? entry.code : undefined,
       error: typeof entry.error === 'string' ? entry.error : undefined,
@@ -717,6 +779,7 @@ export function createRecallReviewSyncController(
     fetchImpl = (...args: Parameters<typeof fetch>) => fetch(...args),
     storage,
     storageEventTarget,
+    webLocks,
     debounceMs = DEFAULT_RECALL_REVIEW_DEBOUNCE_MS,
     maxCoalesceWaitMs = DEFAULT_RECALL_REVIEW_MAX_COALESCE_WAIT_MS,
     batchSize: rawBatchSize = DEFAULT_RECALL_REVIEW_BATCH_SIZE,
@@ -734,6 +797,7 @@ export function createRecallReviewSyncController(
   const controllerId = ++globalRecallControllerSeq
   const userEventPrefix = cleanUserId ? getPendingRecallReviewEventPrefix(cleanUserId) : ''
   const legacyStorageKey = cleanUserId ? getPendingRecallReviewsStorageKey(cleanUserId) : ''
+  const outboxLockName = cleanUserId ? getRecallReviewOutboxLockName(cleanUserId) : ''
 
   let pendingEvents: PendingRecallReviewEvent[] = []
   let status: RecallReviewSyncStatus = 'idle'
@@ -746,13 +810,52 @@ export function createRecallReviewSyncController(
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let firstQueuedAtMs: number | null = null
   let autoFlushPaused = false
+  const blockedQuestionIds = new Set<string>()
+  let blockingFailure: { code: string; message: string } | null = null
 
   function resolveStorage(): StorageLike | null {
     return storage !== undefined ? storage : getDefaultStorage()
   }
 
+  function resolveWebLocks(): WebLocksLike | null {
+    if (webLocks !== undefined) return webLocks
+    const nav = (globalThis as unknown as { navigator?: { locks?: WebLocksLike } }).navigator
+    return nav?.locks && typeof nav.locks.request === 'function' ? nav.locks : null
+  }
+
+  /**
+   * Serializes Active Recall outbox storage mutations (acknowledgement removals,
+   * chained revision updates, and stale-revision rebases) across tabs when the
+   * Web Locks API is supported. Network requests NEVER execute inside this lock.
+   */
+  async function withRecallOutboxStorageLock<T>(fn: () => T | Promise<T>): Promise<T> {
+    const locks = resolveWebLocks()
+    if (!locks || !outboxLockName) {
+      return await fn()
+    }
+    try {
+      return await locks.request(outboxLockName, { mode: 'exclusive' }, async () => await fn())
+    } catch {
+      // Safe fallback when Web Locks throws (e.g. restricted browsing context):
+      // monotonic revision checks and server-side revision validation still protect data.
+      return await fn()
+    }
+  }
+
   function readStorageEvents(): PendingRecallReviewEvent[] {
     return readPendingRecallReviews(cleanUserId, resolveStorage(), maxQueueSize)
+  }
+
+  function selectNextEligibleBatch(
+    events: readonly PendingRecallReviewEvent[]
+  ): PendingRecallReviewEvent[] {
+    const eligible: PendingRecallReviewEvent[] = []
+    for (const ev of events) {
+      if (blockedQuestionIds.has(ev.questionId)) continue
+      eligible.push(ev)
+      if (eligible.length >= batchSize) break
+    }
+    return eligible
   }
 
   function isActiveOwner(): boolean {
@@ -842,6 +945,16 @@ export function createRecallReviewSyncController(
 
     if (prevSig !== nextSig) {
       pendingEvents = fresh
+      // Clear per-question blocks for questions that no longer have pending events
+      const remainingQuestionIds = new Set(pendingEvents.map((e) => e.questionId))
+      for (const qId of Array.from(blockedQuestionIds)) {
+        if (!remainingQuestionIds.has(qId)) {
+          blockedQuestionIds.delete(qId)
+        }
+      }
+      if (blockedQuestionIds.size === 0) {
+        blockingFailure = null
+      }
       if (pendingEvents.length === 0 && !inFlightPromise && !accountMismatch) {
         status = 'saved'
         errorMessage = null
@@ -853,54 +966,89 @@ export function createRecallReviewSyncController(
     return getSnapshot()
   }
 
-  function removeConfirmedFromStorageSafely(
+  async function removeConfirmedFromStorageSafely(
     confirmedIds: ReadonlySet<string>,
     confirmedRevisionByQuestion: ReadonlyMap<string, number>
-  ): void {
+  ): Promise<void> {
     if (confirmedIds.size === 0) return
-    const store = resolveStorage()
-    removePendingRecallReviewEvents(cleanUserId, confirmedIds, store)
-    persistChainedRevisionsForNextEvents(
-      cleanUserId,
-      confirmedRevisionByQuestion,
-      store,
-      maxQueueSize
-    )
+    await withRecallOutboxStorageLock(() => {
+      const store = resolveStorage()
+      removePendingRecallReviewEvents(cleanUserId, confirmedIds, store)
+      persistChainedRevisionsForNextEvents(
+        cleanUserId,
+        confirmedRevisionByQuestion,
+        store,
+        maxQueueSize
+      )
+    })
     notifyOtherTabs()
   }
 
-  function applyConfirmedIds(
+  async function applyConfirmedIds(
     confirmedIds: ReadonlySet<string>,
     confirmedRevisionByQuestion: ReadonlyMap<string, number>
-  ): void {
+  ): Promise<void> {
     if (confirmedIds.size === 0) return
-    const store = resolveStorage()
-    // Remove ONLY the exact storage keys for confirmed eventIds — never rewrite other events
-    removePendingRecallReviewEvents(cleanUserId, confirmedIds, store)
-    // Persist chained expectedRevision onto the immediate next unresolved event per question
-    persistChainedRevisionsForNextEvents(
-      cleanUserId,
-      confirmedRevisionByQuestion,
-      store,
-      maxQueueSize
-    )
-    // Refresh in-memory snapshot from persisted storage so concurrent tabs' events stay intact
-    pendingEvents = readStorageEvents()
+    await withRecallOutboxStorageLock(() => {
+      const store = resolveStorage()
+      // Remove ONLY the exact storage keys for confirmed eventIds — never rewrite other events
+      removePendingRecallReviewEvents(cleanUserId, confirmedIds, store)
+      // Persist chained expectedRevision monotonically onto the immediate next unresolved event per question
+      persistChainedRevisionsForNextEvents(
+        cleanUserId,
+        confirmedRevisionByQuestion,
+        store,
+        maxQueueSize
+      )
+      // Refresh in-memory snapshot from persisted storage so concurrent tabs' events stay intact
+      pendingEvents = readStorageEvents()
+    })
     notifyOtherTabs()
+  }
+
+  async function rebaseStaleEventsMonotonically(
+    candidates: ReadonlyArray<{ eventId: string; actualRevision: number }>
+  ): Promise<Set<string>> {
+    const rebasedIds = new Set<string>()
+    if (candidates.length === 0) return rebasedIds
+
+    await withRecallOutboxStorageLock(() => {
+      const store = resolveStorage()
+      for (const item of candidates) {
+        if (
+          updatePendingEventRevisionMonotonic(
+            cleanUserId,
+            item.eventId,
+            item.actualRevision,
+            store
+          )
+        ) {
+          rebasedIds.add(item.eventId)
+        }
+      }
+      if (rebasedIds.size > 0) {
+        pendingEvents = readStorageEvents()
+      }
+    })
+    if (rebasedIds.size > 0) {
+      notifyOtherTabs()
+    }
+    return rebasedIds
   }
 
   function scheduleFlush(immediate: boolean = false): void {
+    const eligible = selectNextEligibleBatch(pendingEvents)
     if (
       destroyed ||
       accountMismatch ||
       autoFlushPaused ||
       inFlightPromise !== null ||
-      pendingEvents.length === 0
+      eligible.length === 0
     ) {
       return
     }
 
-    if (immediate || debounceMs <= 0 || pendingEvents.length >= batchSize) {
+    if (immediate || debounceMs <= 0 || eligible.length >= batchSize) {
       clearDebounceTimer()
       void flushNow()
       return
@@ -1069,7 +1217,21 @@ export function createRecallReviewSyncController(
       return getSnapshot()
     }
 
-    let currentBatch = pendingEvents.slice(0, batchSize)
+    let currentBatch = selectNextEligibleBatch(pendingEvents)
+    if (currentBatch.length === 0) {
+      if (!destroyed && pendingEvents.length > 0) {
+        autoFlushPaused = true
+        status = 'not_synced'
+        errorCode = blockingFailure?.code || errorCode || 'SYNC_FAILED'
+        errorMessage =
+          blockingFailure?.message ||
+          errorMessage ||
+          'Some reviews could not be saved yet. Your progress is saved locally.'
+        emit()
+      }
+      return getSnapshot()
+    }
+
     inFlightCount = currentBatch.length
     status = 'saving'
     errorMessage = null
@@ -1090,10 +1252,25 @@ export function createRecallReviewSyncController(
 
         for (const item of response.results) {
           if (item.ok) {
-            confirmedInAttempt.add(item.eventId)
-            const sentEv = sentByEventId.get(item.eventId)
-            if (sentEv && typeof item.revision === 'number' && Number.isInteger(item.revision)) {
-              confirmedRevisionByQuestion.set(sentEv.questionId, item.revision)
+            // Strict validation: ok: true MUST carry a valid non-negative safe integer revision
+            if (isValidRevisionNumber(item.revision)) {
+              confirmedInAttempt.add(item.eventId)
+              const sentEv = sentByEventId.get(item.eventId)
+              if (sentEv) {
+                const prevConfirmed = confirmedRevisionByQuestion.get(sentEv.questionId)
+                if (prevConfirmed === undefined || item.revision > prevConfirmed) {
+                  confirmedRevisionByQuestion.set(sentEv.questionId, item.revision)
+                }
+              }
+            } else {
+              // Treat missing, negative, fractional, non-finite, or invalid revision as unconfirmed
+              failedInAttempt.push({
+                eventId: item.eventId,
+                ok: false,
+                status: 503,
+                code: 'UNCONFIRMED_EVENT',
+                error: 'Review acknowledgement did not include a valid revision.',
+              })
             }
           } else {
             failedInAttempt.push(item)
@@ -1114,10 +1291,10 @@ export function createRecallReviewSyncController(
           }
         }
 
-        // Reconcile confirmed IDs and persist chained revisions immediately
+        // Reconcile confirmed IDs and persist chained revisions under outbox lock
         if (confirmedInAttempt.size > 0) {
           if (!destroyed) {
-            applyConfirmedIds(confirmedInAttempt, confirmedRevisionByQuestion)
+            await applyConfirmedIds(confirmedInAttempt, confirmedRevisionByQuestion)
           } else {
             const currentOwner = activeRecallControllersByUser.get(cleanUserId)
             if (currentOwner && currentOwner.controllerId !== controllerId) {
@@ -1126,7 +1303,10 @@ export function createRecallReviewSyncController(
                 confirmedRevisionByQuestion
               )
             } else {
-              removeConfirmedFromStorageSafely(confirmedInAttempt, confirmedRevisionByQuestion)
+              await removeConfirmedFromStorageSafely(
+                confirmedInAttempt,
+                confirmedRevisionByQuestion
+              )
             }
           }
         }
@@ -1135,12 +1315,24 @@ export function createRecallReviewSyncController(
           inFlightCount = 0
           if (destroyed) return getSnapshot()
 
-          if (pendingEvents.length > 0) {
+          const remainingEligible = selectNextEligibleBatch(pendingEvents)
+          if (remainingEligible.length > 0) {
             status = 'saving'
             errorMessage = null
             errorCode = null
             emit()
+          } else if (pendingEvents.length > 0) {
+            // Unrelated events succeeded, but unresolved/blocked events still remain
+            autoFlushPaused = true
+            status = 'not_synced'
+            errorCode = blockingFailure?.code || 'SYNC_FAILED'
+            errorMessage =
+              blockingFailure?.message ||
+              'Some reviews could not be saved yet. Your progress is saved locally.'
+            emit()
           } else {
+            blockedQuestionIds.clear()
+            blockingFailure = null
             status = 'saved'
             errorMessage = null
             errorCode = null
@@ -1169,27 +1361,124 @@ export function createRecallReviewSyncController(
           return getSnapshot()
         }
 
-        // Check if any failure is permanent (e.g. REVISION_STALE_BEFORE_APPEND, EVENT_ID_CONFLICT)
-        const permanentFailure = failedInAttempt.find((f) => !isTransientEventFailure(f))
-        if (permanentFailure || !allowRetryLoop || attempt >= maxRetries) {
+        // Safe pre-append stale revision recovery: ONLY rebase when server explicitly
+        // confirms REVISION_STALE_BEFORE_APPEND with a strictly higher actualRevision.
+        const staleRebaseCandidates: Array<{ eventId: string; actualRevision: number }> = []
+        for (const f of failedInAttempt) {
+          if (f.code !== 'REVISION_STALE_BEFORE_APPEND') continue
+          const sentEv = sentByEventId.get(f.eventId)
+          if (
+            sentEv &&
+            isValidRevisionNumber(f.actualRevision) &&
+            f.actualRevision > sentEv.expectedRevision
+          ) {
+            staleRebaseCandidates.push({
+              eventId: f.eventId,
+              actualRevision: f.actualRevision,
+            })
+          }
+        }
+        const rebasedEventIds = await rebaseStaleEventsMonotonically(staleRebaseCandidates)
+
+        // Partition failures into per-question blocked (non-retryable in this cycle) vs retryable
+        const retryableQuestionIds = new Set<string>()
+        const newlyBlockedQuestionIds = new Set<string>()
+        let representativeBlocked: RecallReviewBatchEventResult | null = null
+
+        // First pass: classify non-PRIOR_EVENT_FAILED failures
+        for (const f of failedInAttempt) {
+          if (f.code === 'PRIOR_EVENT_FAILED') continue
+          const sentEv = sentByEventId.get(f.eventId)
+          if (!sentEv) continue
+          const canRetryEvent = rebasedEventIds.has(f.eventId) || isTransientEventFailure(f)
+          if (canRetryEvent) {
+            retryableQuestionIds.add(sentEv.questionId)
+          } else {
+            newlyBlockedQuestionIds.add(sentEv.questionId)
+            if (!representativeBlocked) representativeBlocked = f
+          }
+        }
+
+        // Second pass: determine which events can be retried vs blocked
+        const retryableEventIds = new Set<string>()
+        for (const f of failedInAttempt) {
+          const sentEv = sentByEventId.get(f.eventId)
+          if (!sentEv) continue
+          if (newlyBlockedQuestionIds.has(sentEv.questionId)) {
+            continue
+          }
+          if (f.code === 'PRIOR_EVENT_FAILED') {
+            if (retryableQuestionIds.has(sentEv.questionId)) {
+              retryableEventIds.add(f.eventId)
+            } else {
+              newlyBlockedQuestionIds.add(sentEv.questionId)
+              if (!representativeBlocked) representativeBlocked = f
+            }
+          } else if (rebasedEventIds.has(f.eventId) || isTransientEventFailure(f)) {
+            retryableEventIds.add(f.eventId)
+          }
+        }
+
+        // Record permanently blocked questions so they are NOT retried again in this flush cycle
+        // while allowing unrelated independent questions to continue syncing!
+        if (newlyBlockedQuestionIds.size > 0) {
+          for (const qId of newlyBlockedQuestionIds) {
+            blockedQuestionIds.add(qId)
+          }
+          if (!blockingFailure && representativeBlocked) {
+            blockingFailure = {
+              code: representativeBlocked.code || 'SYNC_FAILED',
+              message: describeEventFailure(representativeBlocked),
+            }
+          }
+        }
+
+        const canRetryRemaining =
+          retryableEventIds.size > 0 && allowRetryLoop && attempt < maxRetries
+
+        if (!canRetryRemaining) {
+          // Retries exhausted or disabled for remaining retryable events: block their questions
+          // for this flush cycle so independent questions in later batches can still sync.
+          for (const f of failedInAttempt) {
+            const sentEv = sentByEventId.get(f.eventId)
+            if (sentEv) blockedQuestionIds.add(sentEv.questionId)
+          }
+          const representative = representativeBlocked || failedInAttempt[0]
+          if (!blockingFailure && representative) {
+            blockingFailure = {
+              code: representative.code || 'SYNC_FAILED',
+              message: describeEventFailure(representative),
+            }
+          }
+
           inFlightCount = 0
-          const representative = permanentFailure || failedInAttempt[0]
+          pendingEvents = readStorageEvents()
           if (!destroyed) {
-            autoFlushPaused = true
-            status = 'not_synced'
-            errorCode = representative.code || 'SYNC_FAILED'
-            errorMessage = describeEventFailure(representative)
-            emit()
+            const remainingEligible = selectNextEligibleBatch(pendingEvents)
+            if (remainingEligible.length > 0) {
+              status = 'saving'
+              emit()
+            } else {
+              autoFlushPaused = true
+              status = 'not_synced'
+              errorCode = blockingFailure?.code || representative?.code || 'SYNC_FAILED'
+              errorMessage =
+                blockingFailure?.message ||
+                (representative
+                  ? describeEventFailure(representative)
+                  : 'Some reviews could not be saved yet. Your progress is saved locally.')
+              emit()
+            }
           }
           return getSnapshot()
         }
 
-        // All remaining failures in this batch are transient/reconcilable:
-        // Reload those failed events from updated `pendingEvents` so any persisted
-        // chained revision (from an earlier confirmed event in this batch) is applied!
-        const failedIds = new Set(failedInAttempt.map((f) => f.eventId))
+        // Retry ONLY retryable events (never re-sending blocked questions), reloading from
+        // storage so rebased or chained expectedRevisions are applied with original eventIds!
         pendingEvents = readStorageEvents()
-        currentBatch = pendingEvents.filter((ev) => failedIds.has(ev.eventId))
+        currentBatch = pendingEvents.filter(
+          (ev) => retryableEventIds.has(ev.eventId) && !blockedQuestionIds.has(ev.questionId)
+        )
         inFlightCount = currentBatch.length
         const delayMs = retryBaseDelayMs * Math.pow(2, attempt)
         attempt += 1
@@ -1254,13 +1543,13 @@ export function createRecallReviewSyncController(
         return getSnapshot()
       }
       pendingEvents = readStorageEvents()
-      if (pendingEvents.length === 0) {
+      if (selectNextEligibleBatch(pendingEvents).length === 0) {
         return getSnapshot()
       }
     }
 
     pendingEvents = readStorageEvents()
-    if (pendingEvents.length === 0) {
+    if (selectNextEligibleBatch(pendingEvents).length === 0) {
       return getSnapshot()
     }
 
@@ -1272,8 +1561,9 @@ export function createRecallReviewSyncController(
     inFlightPromise = run
     const snap = await run
 
-    if (!destroyed && !accountMismatch && !autoFlushPaused && pendingEvents.length > 0) {
-      scheduleFlush(pendingEvents.length >= batchSize)
+    const remainingEligible = selectNextEligibleBatch(pendingEvents)
+    if (!destroyed && !accountMismatch && !autoFlushPaused && remainingEligible.length > 0) {
+      scheduleFlush(remainingEligible.length >= batchSize)
     }
 
     return snap
@@ -1286,8 +1576,12 @@ export function createRecallReviewSyncController(
     autoFlushPaused = false
     pendingEvents = readStorageEvents()
 
-    while (!destroyed && !accountMismatch && pendingEvents.length > 0) {
-      const beforeSig = eventsSignature(pendingEvents)
+    while (!destroyed && !accountMismatch) {
+      const eligible = selectNextEligibleBatch(pendingEvents)
+      if (eligible.length === 0) {
+        break
+      }
+      const beforeSig = `${eventsSignature(pendingEvents)}#${Array.from(blockedQuestionIds).sort().join(',')}`
       if (inFlightPromise) {
         await inFlightPromise
       } else {
@@ -1301,12 +1595,26 @@ export function createRecallReviewSyncController(
       }
 
       pendingEvents = readStorageEvents()
-      if (autoFlushPaused || accountMismatch || status === 'not_synced') {
+      if (autoFlushPaused || accountMismatch) {
         break
       }
-      if (eventsSignature(pendingEvents) === beforeSig) {
+      const afterSig = `${eventsSignature(pendingEvents)}#${Array.from(blockedQuestionIds).sort().join(',')}`
+      if (afterSig === beforeSig) {
         break
       }
+    }
+
+    // If unresolved/blocked events still remain after draining independent questions,
+    // ensure the controller reports `not_synced` with the preserved error context.
+    if (!destroyed && !accountMismatch && pendingEvents.length > 0 && status !== 'not_synced') {
+      autoFlushPaused = true
+      status = 'not_synced'
+      errorCode = blockingFailure?.code || errorCode || 'SYNC_FAILED'
+      errorMessage =
+        blockingFailure?.message ||
+        errorMessage ||
+        'Some reviews could not be saved yet. Your progress is saved locally.'
+      emit()
     }
 
     return getSnapshot()
@@ -1357,20 +1665,29 @@ export function createRecallReviewSyncController(
     }
 
     pendingEvents = readStorageEvents()
-    autoFlushPaused = false
-    status = 'saving'
-    errorMessage = null
-    errorCode = null
-    emit()
-    notifyOtherTabs()
-
-    scheduleFlush(pendingEvents.length >= batchSize)
+    const eligibleCount = selectNextEligibleBatch(pendingEvents).length
+    if (eligibleCount > 0) {
+      autoFlushPaused = false
+      status = 'saving'
+      errorMessage = null
+      errorCode = null
+      emit()
+      notifyOtherTabs()
+      scheduleFlush(eligibleCount >= batchSize)
+    } else {
+      // Newly queued event belongs to a currently blocked question: persist durably
+      // behind its unresolved earlier event without bypassing ordering.
+      emit()
+      notifyOtherTabs()
+    }
     return { ok: true, event: valid }
   }
 
   async function recoverPending(): Promise<RecallReviewSyncSnapshot> {
     if (destroyed || accountMismatch) return getSnapshot()
 
+    blockedQuestionIds.clear()
+    blockingFailure = null
     const prevSig = eventsSignature(pendingEvents)
     pendingEvents = readStorageEvents()
     if (eventsSignature(pendingEvents) !== prevSig) {
@@ -1385,6 +1702,8 @@ export function createRecallReviewSyncController(
 
   async function retry(): Promise<RecallReviewSyncSnapshot> {
     if (destroyed || accountMismatch) return getSnapshot()
+    blockedQuestionIds.clear()
+    blockingFailure = null
     autoFlushPaused = false
     pendingEvents = readStorageEvents()
     if (pendingEvents.length === 0) {
@@ -1396,10 +1715,10 @@ export function createRecallReviewSyncController(
   function flushBestEffort(): void {
     if (accountMismatch || inFlightPromise !== null) return
     pendingEvents = readStorageEvents()
-    if (pendingEvents.length === 0) return
+    const batch = selectNextEligibleBatch(pendingEvents)
+    if (batch.length === 0) return
     clearDebounceTimer()
 
-    const batch = pendingEvents.slice(0, batchSize)
     const sentByEventId = new Map(batch.map((ev) => [ev.eventId, ev]))
     const run = (async () => {
       inFlightCount = batch.length
@@ -1409,17 +1728,21 @@ export function createRecallReviewSyncController(
           const confirmedIds = new Set<string>()
           const confirmedRevisionByQuestion = new Map<string, number>()
           for (const r of res.results) {
-            if (r.ok) {
+            // Strict validation: never confirm or chain without a valid non-negative safe integer revision
+            if (r.ok && isValidRevisionNumber(r.revision)) {
               confirmedIds.add(r.eventId)
               const sentEv = sentByEventId.get(r.eventId)
-              if (sentEv && typeof r.revision === 'number' && Number.isInteger(r.revision)) {
-                confirmedRevisionByQuestion.set(sentEv.questionId, r.revision)
+              if (sentEv) {
+                const prevConfirmed = confirmedRevisionByQuestion.get(sentEv.questionId)
+                if (prevConfirmed === undefined || r.revision > prevConfirmed) {
+                  confirmedRevisionByQuestion.set(sentEv.questionId, r.revision)
+                }
               }
             }
           }
           if (confirmedIds.size > 0) {
             if (!destroyed) {
-              applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
+              await applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
             } else {
               const currentOwner = activeRecallControllersByUser.get(cleanUserId)
               if (currentOwner && currentOwner.controllerId !== controllerId) {
@@ -1428,7 +1751,10 @@ export function createRecallReviewSyncController(
                   confirmedRevisionByQuestion
                 )
               } else {
-                removeConfirmedFromStorageSafely(confirmedIds, confirmedRevisionByQuestion)
+                await removeConfirmedFromStorageSafely(
+                  confirmedIds,
+                  confirmedRevisionByQuestion
+                )
               }
             }
           }
@@ -1492,21 +1818,24 @@ export function createRecallReviewSyncController(
     controllerId,
     reconcileExternalBatchOutcome(confirmedIds, confirmedRevisionByQuestion, mismatchMessage) {
       if (!isActiveOwner()) return
-      if (confirmedIds.size > 0) {
-        applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
-      }
-      if (mismatchMessage) {
-        accountMismatch = true
-        autoFlushPaused = true
-        status = 'not_synced'
-        errorCode = 'ACCOUNT_MISMATCH'
-        errorMessage = mismatchMessage
-      } else if (pendingEvents.length === 0 && !inFlightPromise) {
-        status = 'saved'
-        errorMessage = null
-        errorCode = null
-      }
-      emit()
+      void (async () => {
+        if (confirmedIds.size > 0) {
+          await applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
+        }
+        if (!isActiveOwner()) return
+        if (mismatchMessage) {
+          accountMismatch = true
+          autoFlushPaused = true
+          status = 'not_synced'
+          errorCode = 'ACCOUNT_MISMATCH'
+          errorMessage = mismatchMessage
+        } else if (pendingEvents.length === 0 && !inFlightPromise) {
+          status = 'saved'
+          errorMessage = null
+          errorCode = null
+        }
+        emit()
+      })()
     },
   }
   if (cleanUserId) {
@@ -1549,5 +1878,108 @@ export function createRecallReviewSyncController(
     retry,
     flushBestEffort,
     destroy,
+  }
+}
+
+export interface RecallCardRateGuardState {
+  cardViewId: number
+  questionId: string | null
+  eventId: string
+  locked: boolean
+}
+
+export interface RecallCardRateGuard {
+  getState(): RecallCardRateGuardState
+  beginSubmission(params: {
+    expectedCardViewId: number
+    questionId: string | null
+    isRevealed: boolean
+    isRefreshing: boolean
+    isAccountMismatch: boolean
+    isSubmittingFallback: boolean
+  }): { allowed: true; eventId: string; cardViewId: number } | { allowed: false }
+  commitOptimisticAdvance(nextQuestionId: string | null): number
+  onCardViewCommitted(committedCardViewId: number): void
+  releaseOnFailure(): void
+  resetForNewCardView(nextQuestionId: string | null): number
+}
+
+function defaultGenerateRecallEventId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `rev-${crypto.randomUUID()}`
+  }
+  return `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/**
+ * Synchronous per-card-view rate submission guard for Active Recall.
+ * Prevents duplicate review events from rapid clicks/keystrokes before React
+ * commits the next card render and blocks stale callbacks from reusing a newly
+ * generated eventId against an outgoing card.
+ */
+export function createRecallCardRateGuard(
+  eventIdGenerator: () => string = defaultGenerateRecallEventId
+): RecallCardRateGuard {
+  let cardViewId = 0
+  let activeQuestionId: string | null = null
+  let currentEventId = eventIdGenerator()
+  let locked = false
+
+  return {
+    getState(): RecallCardRateGuardState {
+      return {
+        cardViewId,
+        questionId: activeQuestionId,
+        eventId: currentEventId,
+        locked,
+      }
+    },
+
+    beginSubmission(params) {
+      if (
+        params.isAccountMismatch ||
+        !params.questionId ||
+        !params.isRevealed ||
+        params.isSubmittingFallback ||
+        params.isRefreshing ||
+        locked ||
+        params.expectedCardViewId !== cardViewId ||
+        params.questionId !== activeQuestionId
+      ) {
+        return { allowed: false }
+      }
+      locked = true
+      return {
+        allowed: true,
+        eventId: currentEventId,
+        cardViewId,
+      }
+    },
+
+    commitOptimisticAdvance(nextQuestionId: string | null): number {
+      cardViewId += 1
+      activeQuestionId = nextQuestionId
+      currentEventId = eventIdGenerator()
+      // Keep `locked = true` until React commits the new card view via `onCardViewCommitted`
+      return cardViewId
+    },
+
+    onCardViewCommitted(committedCardViewId: number): void {
+      if (committedCardViewId === cardViewId) {
+        locked = false
+      }
+    },
+
+    releaseOnFailure(): void {
+      locked = false
+    },
+
+    resetForNewCardView(nextQuestionId: string | null): number {
+      cardViewId += 1
+      activeQuestionId = nextQuestionId
+      currentEventId = eventIdGenerator()
+      locked = false
+      return cardViewId
+    },
   }
 }
