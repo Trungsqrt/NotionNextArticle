@@ -16,6 +16,11 @@ import {
   type RecallCounts,
   type RecallRemovalEntry,
 } from '../../../lib/study/recall-removal'
+import {
+  createRecallReviewSyncController,
+  filterPendingReviewedRecallQueue,
+  type RecallReviewSyncController,
+} from '../../../lib/study/recall-review-sync'
 import { getBrowserTimeZone } from '../../../lib/study/timezone'
 import { useRecallBookmarks } from './useRecallBookmarks'
 
@@ -103,15 +108,23 @@ export function useRecallSession({
 
   // Stable eventId per card view so accidental double-clicks or retries stay idempotent
   const currentEventIdRef = useRef<string>(generateEventId())
+  const currentQuestionIdRef = useRef<string | null>(null)
   const hasLoadedOnceRef = useRef(false)
   const activeUserIdRef = useRef<string>(userId)
   const accountMismatchRef = useRef(false)
+
+  // Separate request lifecycles: queue loads, answer reveals, and synchronous fallback
+  // never cancel or interfere with background batched review synchronization.
   const queueAbortRef = useRef<AbortController | null>(null)
   const queueSeqRef = useRef(0)
-  const actionAbortRef = useRef<AbortController | null>(null)
-  const actionSeqRef = useRef(0)
+  const revealAbortRef = useRef<AbortController | null>(null)
+  const revealSeqRef = useRef(0)
   const revealLockRef = useRef(false)
+  const syncFallbackAbortRef = useRef<AbortController | null>(null)
+  const syncFallbackSeqRef = useRef(0)
   const rateLockRef = useRef(false)
+  const reviewSyncRef = useRef<RecallReviewSyncController | null>(null)
+  const reviewSyncUserIdRef = useRef<string>('')
 
   const {
     bookmarkSyncSummary,
@@ -125,12 +138,15 @@ export function useRecallSession({
   const haltForAccountMismatch = useCallback((message?: string) => {
     accountMismatchRef.current = true
     queueAbortRef.current?.abort()
-    actionAbortRef.current?.abort()
+    revealAbortRef.current?.abort()
+    syncFallbackAbortRef.current?.abort()
     queueSeqRef.current += 1
-    actionSeqRef.current += 1
+    revealSeqRef.current += 1
+    syncFallbackSeqRef.current += 1
     revealLockRef.current = false
     rateLockRef.current = false
     hasLoadedOnceRef.current = false
+    currentQuestionIdRef.current = null
     setLoadingReveal(false)
     setSubmittingRating(null)
     setQueue([])
@@ -145,16 +161,45 @@ export function useRecallSession({
     )
   }, [])
 
+  const getOrCreateReviewSync = useCallback(
+    (targetUserId: string): RecallReviewSyncController => {
+      if (reviewSyncRef.current && reviewSyncUserIdRef.current === targetUserId) {
+        return reviewSyncRef.current
+      }
+      reviewSyncRef.current?.destroy()
+      const controller = createRecallReviewSyncController({
+        userId: targetUserId,
+        onStateChange: (snapshot) => {
+          if (activeUserIdRef.current !== targetUserId) return
+          if (snapshot.accountMismatch) {
+            haltForAccountMismatch(snapshot.errorMessage || undefined)
+            return
+          }
+          if (snapshot.status === 'not_synced' && snapshot.errorMessage) {
+            setError(snapshot.errorMessage)
+          }
+        },
+      })
+      reviewSyncRef.current = controller
+      reviewSyncUserIdRef.current = targetUserId
+      return controller
+    },
+    [haltForAccountMismatch]
+  )
+
   // Reset stale session state immediately if the server-rendered userId prop changes
   useEffect(() => {
     if (activeUserIdRef.current !== userId) {
       activeUserIdRef.current = userId
       accountMismatchRef.current = false
       hasLoadedOnceRef.current = false
+      currentQuestionIdRef.current = null
       queueAbortRef.current?.abort()
-      actionAbortRef.current?.abort()
+      revealAbortRef.current?.abort()
+      syncFallbackAbortRef.current?.abort()
       queueSeqRef.current += 1
-      actionSeqRef.current += 1
+      revealSeqRef.current += 1
+      syncFallbackSeqRef.current += 1
       revealLockRef.current = false
       rateLockRef.current = false
       setQueue([])
@@ -164,129 +209,226 @@ export function useRecallSession({
     }
   }, [userId])
 
-  const loadQueue = useCallback(async () => {
-    if (accountMismatchRef.current) {
-      // Avoid automatic retry loops with a stale userId prop; reload only on explicit user retry
-      if (typeof window !== 'undefined') {
-        window.location.reload()
+  // Manage RecallReviewSyncController lifecycle & passive browser flush/retry triggers per user
+  useEffect(() => {
+    const controller = getOrCreateReviewSync(userId)
+
+    function handleOnline() {
+      if (accountMismatchRef.current || activeUserIdRef.current !== userId) return
+      void controller.retry()
+    }
+    function handleVisibilityChange() {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        controller.flushBestEffort()
       }
-      return
+    }
+    function handlePageHide() {
+      controller.flushBestEffort()
     }
 
-    queueAbortRef.current?.abort()
-    actionAbortRef.current?.abort()
-    revealLockRef.current = false
-    rateLockRef.current = false
-    setLoadingReveal(false)
-    setSubmittingRating(null)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline)
+      window.addEventListener('pagehide', handlePageHide)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
 
-    const controller = new AbortController()
-    queueAbortRef.current = controller
-    const seq = ++queueSeqRef.current
-    const requestUserId = userId
-    const scopeFilter = examIdFilter || undefined
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline)
+        window.removeEventListener('pagehide', handlePageHide)
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      controller.destroy()
+      if (reviewSyncRef.current === controller) {
+        reviewSyncRef.current = null
+        reviewSyncUserIdRef.current = ''
+      }
+    }
+  }, [userId, getOrCreateReviewSync])
 
-    // Discover & recover any persisted pending bookmark operations independently of the queue batch
-    recoverPendingBookmarkOps()
+  const loadQueueInternal = useCallback(
+    async (options?: { skipPreFlush?: boolean }) => {
+      if (accountMismatchRef.current) {
+        // Avoid automatic retry loops with a stale userId prop; reload only on explicit user retry
+        if (typeof window !== 'undefined') {
+          window.location.reload()
+        }
+        return
+      }
 
-    const requestSeq = beginQueueRequest()
-    const excludedBeforeFetch = getExcludedEntriesForRequest(requestSeq, scopeFilter)
-    const fetchLimit = computeRecallQueueFetchLimit(excludedBeforeFetch.length)
+      // Abort in-flight queue load and answer reveal, but NEVER abort pending review sync
+      queueAbortRef.current?.abort()
+      revealAbortRef.current?.abort()
+      revealSeqRef.current += 1
+      revealLockRef.current = false
+      setLoadingReveal(false)
 
-    setQueueStatus(hasLoadedOnceRef.current ? 'refreshing' : 'loading')
-    setError('')
+      const controller = new AbortController()
+      queueAbortRef.current = controller
+      const seq = ++queueSeqRef.current
+      const requestUserId = userId
+      const scopeFilter = examIdFilter || undefined
+      const reviewSync = getOrCreateReviewSync(requestUserId)
 
-    try {
-      const params = new URLSearchParams({
-        limit: String(fetchLimit),
-        expectedUserId: requestUserId,
-        timeZone: getBrowserTimeZone(),
-      })
-      if (examIdFilter) params.set('examId', examIdFilter)
-      const res = await fetch(`/api/study/recall/queue?${params.toString()}`, {
-        method: 'GET',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
+      // Discover & recover any persisted pending bookmark operations independently of the queue batch
+      recoverPendingBookmarkOps()
 
-      if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
+      setQueueStatus(hasLoadedOnceRef.current ? 'refreshing' : 'loading')
+      setError('')
 
-      if (res.status === 403) {
-        const errBody = (await res.json().catch(() => null)) as {
-          code?: string
-          error?: string
-        } | null
-        if (errBody?.code === 'ACCOUNT_MISMATCH') {
-          haltForAccountMismatch(errBody.error)
+      // Flush any locally pending review events before loading the server queue so
+      // previously rated cards are not reintroduced as unreviewed.
+      if (!options?.skipPreFlush && reviewSync.getSnapshot().pendingCount > 0) {
+        await reviewSync.flushAll()
+        if (
+          controller.signal.aborted ||
+          seq !== queueSeqRef.current ||
+          activeUserIdRef.current !== requestUserId ||
+          accountMismatchRef.current
+        ) {
           return
         }
       }
 
-      if (!res.ok) throw new Error('Unable to load due recall cards.')
-      const rawData = (await res.json()) as RecallQueueResponse & { userId?: string }
-      if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
-      if (rawData.userId !== undefined && rawData.userId !== requestUserId) {
-        haltForAccountMismatch()
-        return
-      }
+      const requestSeq = beginQueueRequest()
+      const excludedBeforeFetch = getExcludedEntriesForRequest(requestSeq, scopeFilter)
+      const pendingReviewIdsBeforeFetch = reviewSync.getPendingQuestionIds()
+      const fetchLimit = computeRecallQueueFetchLimit(
+        excludedBeforeFetch.length + pendingReviewIdsBeforeFetch.size
+      )
 
-      // Combine tracker exclusions (including removals confirmed after this GET started)
-      // with any pending removals currently stored locally across relevant exams.
-      const trackerExcluded = getExcludedEntriesForRequest(requestSeq, scopeFilter)
-      const latestPersistedRemovals = recoverPendingBookmarkOps()
-      const mergedExcluded: RecallRemovalEntry[] = [
-        ...latestPersistedRemovals,
-        ...trackerExcluded,
-      ]
-      const data = filterPendingRemovedRecallQueue(rawData, mergedExcluded, {
-        examIdFilter: scopeFilter,
-      })
+      try {
+        const params = new URLSearchParams({
+          limit: String(fetchLimit),
+          expectedUserId: requestUserId,
+          timeZone: getBrowserTimeZone(),
+        })
+        if (examIdFilter) params.set('examId', examIdFilter)
+        const res = await fetch(`/api/study/recall/queue?${params.toString()}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        })
 
-      hasLoadedOnceRef.current = true
-      setQueue(data.items)
-      setCounts({
-        due: data.dueCount,
-        newCards: data.newCount,
-        bookmarked: data.bookmarkedCount,
-      })
-      setUpcomingReviews(data.upcomingReviews || EMPTY_UPCOMING)
-      setCurrentIdx(0)
-      setShowChoices(false)
-      setRevealed(null)
-      currentEventIdRef.current = generateEventId()
-      setQueueStatus('loaded')
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        seq !== queueSeqRef.current ||
-        activeUserIdRef.current !== requestUserId
-      ) {
-        return
+        if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
+
+        if (res.status === 403) {
+          const errBody = (await res.json().catch(() => null)) as {
+            code?: string
+            error?: string
+          } | null
+          if (errBody?.code === 'ACCOUNT_MISMATCH') {
+            haltForAccountMismatch(errBody.error)
+            return
+          }
+        }
+
+        if (!res.ok) throw new Error('Unable to load due recall cards.')
+        const rawData = (await res.json()) as RecallQueueResponse & { userId?: string }
+        if (seq !== queueSeqRef.current || activeUserIdRef.current !== requestUserId) return
+        if (rawData.userId !== undefined && rawData.userId !== requestUserId) {
+          haltForAccountMismatch()
+          return
+        }
+
+        // Combine tracker exclusions (including removals confirmed after this GET started)
+        // with any pending removals currently stored locally across relevant exams.
+        const trackerExcluded = getExcludedEntriesForRequest(requestSeq, scopeFilter)
+        const latestPersistedRemovals = recoverPendingBookmarkOps()
+        const mergedExcluded: RecallRemovalEntry[] = [
+          ...latestPersistedRemovals,
+          ...trackerExcluded,
+        ]
+        const withoutRemoved = filterPendingRemovedRecallQueue(rawData, mergedExcluded, {
+          examIdFilter: scopeFilter,
+        })
+        // Never reintroduce questions whose review events are still pending locally
+        const data = filterPendingReviewedRecallQueue(
+          withoutRemoved,
+          reviewSync.getPendingQuestionIds()
+        )
+
+        hasLoadedOnceRef.current = true
+        currentQuestionIdRef.current = data.items[0]?.prompt.questionId ?? null
+        setQueue(data.items)
+        setCounts({
+          due: data.dueCount,
+          newCards: data.newCount,
+          bookmarked: data.bookmarkedCount,
+        })
+        setUpcomingReviews(data.upcomingReviews || EMPTY_UPCOMING)
+        setCurrentIdx(0)
+        setShowChoices(false)
+        setRevealed(null)
+        currentEventIdRef.current = generateEventId()
+        setQueueStatus('loaded')
+
+        const latestReviewSnap = reviewSync.getSnapshot()
+        if (
+          latestReviewSnap.status === 'not_synced' &&
+          latestReviewSnap.pendingCount > 0 &&
+          latestReviewSnap.errorMessage
+        ) {
+          setError(latestReviewSnap.errorMessage)
+        }
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          seq !== queueSeqRef.current ||
+          activeUserIdRef.current !== requestUserId
+        ) {
+          return
+        }
+        setError(err instanceof Error ? err.message : 'Failed to load recall queue.')
+        setQueueStatus(hasLoadedOnceRef.current ? 'loaded' : 'error')
       }
-      setError(err instanceof Error ? err.message : 'Failed to load recall queue.')
-      setQueueStatus(hasLoadedOnceRef.current ? 'loaded' : 'error')
-    }
-  }, [
-    userId,
-    examIdFilter,
-    recoverPendingBookmarkOps,
-    beginQueueRequest,
-    getExcludedEntriesForRequest,
-    haltForAccountMismatch,
-  ])
+    },
+    [
+      userId,
+      examIdFilter,
+      getOrCreateReviewSync,
+      recoverPendingBookmarkOps,
+      beginQueueRequest,
+      getExcludedEntriesForRequest,
+      haltForAccountMismatch,
+    ]
+  )
+
+  const loadQueue = useCallback(async () => {
+    await loadQueueInternal()
+  }, [loadQueueInternal])
 
   useEffect(() => {
+    let cancelled = false
     hasLoadedOnceRef.current = false
-    loadQueue()
+    const reviewSync = getOrCreateReviewSync(userId)
+
+    void (async () => {
+      // Recover persisted outbox and attempt sync before relying on a potentially stale queue
+      await reviewSync.recoverPending()
+      if (cancelled || activeUserIdRef.current !== userId || accountMismatchRef.current) {
+        return
+      }
+      await loadQueueInternal({ skipPreFlush: true })
+    })()
+
     return () => {
+      cancelled = true
       queueAbortRef.current?.abort()
-      actionAbortRef.current?.abort()
+      revealAbortRef.current?.abort()
+      syncFallbackAbortRef.current?.abort()
       queueSeqRef.current += 1
-      actionSeqRef.current += 1
+      revealSeqRef.current += 1
+      syncFallbackSeqRef.current += 1
     }
-  }, [loadQueue])
+  }, [userId, examIdFilter, getOrCreateReviewSync, loadQueueInternal])
 
   const currentItem = queue[currentIdx] || null
+  currentQuestionIdRef.current = currentItem?.prompt.questionId ?? null
 
   const handleReveal = useCallback(async () => {
     if (
@@ -301,12 +443,13 @@ export function useRecallSession({
     }
 
     revealLockRef.current = true
-    actionAbortRef.current?.abort()
+    revealAbortRef.current?.abort()
     const controller = new AbortController()
-    actionAbortRef.current = controller
-    const seq = ++actionSeqRef.current
+    revealAbortRef.current = controller
+    const seq = ++revealSeqRef.current
     const queueSeqAtStart = queueSeqRef.current
     const requestUserId = userId
+    const targetQuestionId = currentItem.prompt.questionId
 
     setLoadingReveal(true)
     setError('')
@@ -316,16 +459,17 @@ export function useRecallSession({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          questionId: currentItem.prompt.questionId,
+          questionId: targetQuestionId,
           expectedUserId: requestUserId,
         }),
         signal: controller.signal,
       })
 
       if (
-        seq !== actionSeqRef.current ||
+        seq !== revealSeqRef.current ||
         queueSeqAtStart !== queueSeqRef.current ||
-        activeUserIdRef.current !== requestUserId
+        activeUserIdRef.current !== requestUserId ||
+        currentQuestionIdRef.current !== targetQuestionId
       ) {
         return
       }
@@ -344,9 +488,10 @@ export function useRecallSession({
       if (!res.ok) throw new Error('Unable to reveal answer right now.')
       const data = (await res.json()) as RevealedRecallAnswer & { userId?: string }
       if (
-        seq !== actionSeqRef.current ||
+        seq !== revealSeqRef.current ||
         queueSeqAtStart !== queueSeqRef.current ||
-        activeUserIdRef.current !== requestUserId
+        activeUserIdRef.current !== requestUserId ||
+        currentQuestionIdRef.current !== targetQuestionId
       ) {
         return
       }
@@ -359,15 +504,16 @@ export function useRecallSession({
     } catch (err) {
       if (
         controller.signal.aborted ||
-        seq !== actionSeqRef.current ||
+        seq !== revealSeqRef.current ||
         queueSeqAtStart !== queueSeqRef.current ||
-        activeUserIdRef.current !== requestUserId
+        activeUserIdRef.current !== requestUserId ||
+        currentQuestionIdRef.current !== targetQuestionId
       ) {
         return
       }
       setError(err instanceof Error ? err.message : 'Unable to reveal answer.')
     } finally {
-      if (seq === actionSeqRef.current) {
+      if (seq === revealSeqRef.current) {
         revealLockRef.current = false
         setLoadingReveal(false)
       }
@@ -387,13 +533,81 @@ export function useRecallSession({
         return
       }
 
-      rateLockRef.current = true
-      actionAbortRef.current?.abort()
-      const controller = new AbortController()
-      actionAbortRef.current = controller
-      const seq = ++actionSeqRef.current
-      const queueSeqAtStart = queueSeqRef.current
       const requestUserId = userId
+      const queueSeqAtStart = queueSeqRef.current
+      const eventId = currentEventIdRef.current
+      const questionId = currentItem.prompt.questionId
+      const expectedRevision = currentItem.revision
+      const bucket = currentItem.bucket
+      const nextIdx = currentIdx + 1
+      const reachedEnd = nextIdx >= queue.length
+
+      // Primary path: durably enqueue in user-scoped LocalStorage outbox and advance immediately
+      const reviewSync = getOrCreateReviewSync(requestUserId)
+      const enqueued = reviewSync.enqueue({
+        eventId,
+        questionId,
+        rating,
+        expectedRevision,
+      })
+
+      if (enqueued.ok) {
+        // Cancel any in-flight reveal for the outgoing card without affecting review sync
+        revealAbortRef.current?.abort()
+        revealSeqRef.current += 1
+        revealLockRef.current = false
+        setLoadingReveal(false)
+
+        setCompletedCount((c) => c + 1)
+        setCounts((prev) => ({
+          ...prev,
+          due: bucket === 'due' ? Math.max(0, prev.due - 1) : prev.due,
+          newCards: bucket === 'new' ? Math.max(0, prev.newCards - 1) : prev.newCards,
+        }))
+        setShowChoices(false)
+        setRevealed(null)
+        setError('')
+        currentEventIdRef.current = generateEventId()
+        currentQuestionIdRef.current = queue[nextIdx]?.prompt.questionId ?? null
+        setCurrentIdx(nextIdx)
+
+        // When reaching the end of the current batch, flush pending reviews BEFORE reloading
+        // the queue so reviewed cards are never reintroduced as unreviewed.
+        if (reachedEnd) {
+          void (async () => {
+            const snap = await reviewSync.flushAll()
+            if (
+              activeUserIdRef.current !== requestUserId ||
+              accountMismatchRef.current ||
+              queueSeqRef.current !== queueSeqAtStart
+            ) {
+              return
+            }
+            if (snap.pendingCount === 0 && !snap.accountMismatch && snap.status !== 'not_synced') {
+              await loadQueueInternal({ skipPreFlush: true })
+            } else {
+              setError(
+                snap.errorMessage ||
+                  'Some reviews could not be saved yet. Your progress is saved locally — refresh to retry.'
+              )
+            }
+          })()
+        }
+        return
+      }
+
+      if (enqueued.reason === 'account_mismatch') {
+        haltForAccountMismatch()
+        return
+      }
+
+      // Safe fallback when durable LocalStorage outbox is unavailable or full:
+      // submit synchronously via the existing single-event endpoint so the review is never lost.
+      rateLockRef.current = true
+      syncFallbackAbortRef.current?.abort()
+      const controller = new AbortController()
+      syncFallbackAbortRef.current = controller
+      const seq = ++syncFallbackSeqRef.current
 
       setSubmittingRating(rating)
       setError('')
@@ -403,17 +617,17 @@ export function useRecallSession({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            questionId: currentItem.prompt.questionId,
+            questionId,
             rating,
-            eventId: currentEventIdRef.current,
-            expectedRevision: currentItem.revision,
+            eventId,
+            expectedRevision,
             expectedUserId: requestUserId,
           }),
           signal: controller.signal,
         })
 
         if (
-          seq !== actionSeqRef.current ||
+          seq !== syncFallbackSeqRef.current ||
           queueSeqAtStart !== queueSeqRef.current ||
           activeUserIdRef.current !== requestUserId
         ) {
@@ -442,7 +656,7 @@ export function useRecallSession({
           )
           rateLockRef.current = false
           setSubmittingRating(null)
-          await loadQueue()
+          await loadQueueInternal()
           return
         }
 
@@ -452,7 +666,7 @@ export function useRecallSession({
 
         const savedBody = (await res.json().catch(() => null)) as { userId?: string } | null
         if (
-          seq !== actionSeqRef.current ||
+          seq !== syncFallbackSeqRef.current ||
           queueSeqAtStart !== queueSeqRef.current ||
           activeUserIdRef.current !== requestUserId
         ) {
@@ -463,30 +677,28 @@ export function useRecallSession({
           return
         }
 
-        const nextIdx = currentIdx + 1
         setCompletedCount((c) => c + 1)
         setCounts((prev) => ({
           ...prev,
-          due: currentItem.bucket === 'due' ? Math.max(0, prev.due - 1) : prev.due,
-          newCards:
-            currentItem.bucket === 'new' ? Math.max(0, prev.newCards - 1) : prev.newCards,
+          due: bucket === 'due' ? Math.max(0, prev.due - 1) : prev.due,
+          newCards: bucket === 'new' ? Math.max(0, prev.newCards - 1) : prev.newCards,
         }))
         setShowChoices(false)
         setRevealed(null)
         currentEventIdRef.current = generateEventId()
+        currentQuestionIdRef.current = queue[nextIdx]?.prompt.questionId ?? null
         setCurrentIdx(nextIdx)
 
-        // Refresh upcoming review counts cleanly when reaching the end of the current batch
-        if (nextIdx >= queue.length) {
+        if (reachedEnd) {
           rateLockRef.current = false
           setSubmittingRating(null)
-          await loadQueue()
+          await loadQueueInternal()
           return
         }
       } catch (err) {
         if (
           controller.signal.aborted ||
-          seq !== actionSeqRef.current ||
+          seq !== syncFallbackSeqRef.current ||
           queueSeqAtStart !== queueSeqRef.current ||
           activeUserIdRef.current !== requestUserId
         ) {
@@ -494,7 +706,7 @@ export function useRecallSession({
         }
         setError(err instanceof Error ? err.message : 'Failed to save review.')
       } finally {
-        if (seq === actionSeqRef.current) {
+        if (seq === syncFallbackSeqRef.current) {
           rateLockRef.current = false
           setSubmittingRating(null)
         }
@@ -504,11 +716,12 @@ export function useRecallSession({
       userId,
       currentItem,
       currentIdx,
-      queue.length,
+      queue,
       revealed,
       submittingRating,
       queueStatus,
-      loadQueue,
+      getOrCreateReviewSync,
+      loadQueueInternal,
       haltForAccountMismatch,
     ]
   )
@@ -524,15 +737,16 @@ export function useRecallSession({
       return
     }
 
-    // Cancel any in-flight reveal for the removed card without touching FSRS review state
-    actionAbortRef.current?.abort()
-    actionSeqRef.current += 1
+    // Cancel any in-flight reveal for the removed card without touching review sync
+    revealAbortRef.current?.abort()
+    revealSeqRef.current += 1
     revealLockRef.current = false
     setLoadingReveal(false)
 
     const result = applyOptimisticRecallRemoval({ queue, currentIdx, counts })
     if (!result.removedItem) return
 
+    currentQuestionIdRef.current = result.queue[result.currentIdx]?.prompt.questionId ?? null
     setQueue(result.queue)
     setCurrentIdx(result.currentIdx)
     setCounts(result.counts)
@@ -545,7 +759,7 @@ export function useRecallSession({
     enqueueRemoval(examId, questionId, result.removedItem.bucket)
 
     if (result.shouldRefreshMoreCards) {
-      void loadQueue()
+      void loadQueueInternal()
     }
   }, [
     currentItem,
@@ -555,7 +769,7 @@ export function useRecallSession({
     currentIdx,
     counts,
     enqueueRemoval,
-    loadQueue,
+    loadQueueInternal,
   ])
 
   const toggleChoices = useCallback(() => {
