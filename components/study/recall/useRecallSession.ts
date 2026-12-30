@@ -17,10 +17,12 @@ import {
   type RecallRemovalEntry,
 } from '../../../lib/study/recall-removal'
 import {
+  createPendingFallbackReviewStore,
   createRecallCardRateGuard,
   createRecallReviewSyncController,
   filterPendingReviewedRecallQueue,
   submitFallbackRecallReviewWithRecovery,
+  type PendingFallbackReviewStore,
   type RecallCardRateGuard,
   type RecallCardRateGuardState,
   type RecallReviewSyncController,
@@ -63,6 +65,7 @@ export interface RecallSessionState {
   revealed: RevealedRecallAnswer | null
   loadingReveal: boolean
   submittingRating: StudyRating | null
+  hasPendingUncertainFallback: boolean
   error: string
 
   // Bookmark sync status across exams
@@ -109,13 +112,10 @@ export function useRecallSession({
   // Synchronous per-card-view rate lock + eventId/questionId identity guard (single source of truth)
   const cardRateGuardRef = useRef<RecallCardRateGuard>(createRecallCardRateGuard())
   // In-memory retention for uncertain synchronous fallback reviews (when LocalStorage is unavailable)
-  const pendingFallbackReviewRef = useRef<{
-    userId: string
-    eventId: string
-    questionId: string
-    rating: StudyRating
-    expectedRevision: number
-  } | null>(null)
+  const pendingFallbackStoreRef = useRef<PendingFallbackReviewStore>(
+    createPendingFallbackReviewStore()
+  )
+  const [, setPendingFallbackVersion] = useState(0)
   const currentQuestionIdRef = useRef<string | null>(null)
   const hasLoadedOnceRef = useRef(false)
   const activeUserIdRef = useRef<string>(userId)
@@ -144,7 +144,8 @@ export function useRecallSession({
 
   const haltForAccountMismatch = useCallback((message?: string) => {
     accountMismatchRef.current = true
-    pendingFallbackReviewRef.current = null
+    pendingFallbackStoreRef.current.clearAllForAccountChange()
+    setPendingFallbackVersion((v) => v + 1)
     queueAbortRef.current?.abort()
     revealAbortRef.current?.abort()
     syncFallbackAbortRef.current?.abort()
@@ -200,7 +201,8 @@ export function useRecallSession({
     if (activeUserIdRef.current !== userId) {
       activeUserIdRef.current = userId
       accountMismatchRef.current = false
-      pendingFallbackReviewRef.current = null
+      pendingFallbackStoreRef.current.clearAllForAccountChange()
+      setPendingFallbackVersion((v) => v + 1)
       hasLoadedOnceRef.current = false
       currentQuestionIdRef.current = null
       queueAbortRef.current?.abort()
@@ -362,7 +364,7 @@ export function useRecallSession({
         )
 
         hasLoadedOnceRef.current = true
-        pendingFallbackReviewRef.current = null
+        // Preserve any unresolved uncertain fallback review identities across queue reloads
         const nextFirstQuestionId = data.items[0]?.prompt.questionId ?? null
         currentQuestionIdRef.current = nextFirstQuestionId
         setCardViewId(cardRateGuardRef.current.resetForNewCardView(nextFirstQuestionId))
@@ -385,6 +387,13 @@ export function useRecallSession({
           latestReviewSnap.errorMessage
         ) {
           setError(latestReviewSnap.errorMessage)
+        } else if (
+          nextFirstQuestionId &&
+          pendingFallbackStoreRef.current.hasForCard(requestUserId, nextFirstQuestionId)
+        ) {
+          setError(
+            'A previous review for this card was not confirmed yet. Retry rating to reconcile it safely.'
+          )
         }
       } catch (err) {
         if (
@@ -600,14 +609,12 @@ export function useRecallSession({
       const nextQuestionId = queue[nextIdx]?.prompt.questionId ?? null
 
       // If an earlier synchronous fallback review for this exact user & card had an
-      // uncertain outcome, reuse its original eventId and rating so we reconcile that
-      // exact ReviewEvent rather than creating a second FSRS review.
-      const priorUncertain =
-        pendingFallbackReviewRef.current &&
-        pendingFallbackReviewRef.current.userId === requestUserId &&
-        pendingFallbackReviewRef.current.questionId === questionId
-          ? pendingFallbackReviewRef.current
-          : null
+      // uncertain outcome, reuse its original eventId, rating, and expectedRevision so
+      // we reconcile that exact ReviewEvent rather than creating a second FSRS review.
+      const priorUncertain = pendingFallbackStoreRef.current.getForCard(
+        requestUserId,
+        questionId
+      )
       const effectiveEventId = priorUncertain ? priorUncertain.eventId : submission.eventId
       const effectiveRating = priorUncertain ? priorUncertain.rating : rating
       const effectiveExpectedRevision = priorUncertain
@@ -632,7 +639,11 @@ export function useRecallSession({
       }
 
       if (enqueued.ok) {
-        pendingFallbackReviewRef.current = null
+        // Ownership of effectiveEventId transferred to durable LocalStorage outbox
+        if (priorUncertain) {
+          pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
+          setPendingFallbackVersion((v) => v + 1)
+        }
         advanceAfterAcceptedReview({ bucket, nextIdx, nextQuestionId })
 
         // When reaching the end of the current batch, flush pending reviews BEFORE reloading
@@ -673,13 +684,14 @@ export function useRecallSession({
       // Safe fallback when durable LocalStorage outbox is unavailable or full:
       // submit synchronously via /api/study/recall/review with bounded idempotent
       // retry and strict eventId preservation on uncertain/post-append conflicts.
-      pendingFallbackReviewRef.current = {
+      pendingFallbackStoreRef.current.retain({
         userId: requestUserId,
         eventId: effectiveEventId,
         questionId,
         rating: effectiveRating,
         expectedRevision: effectiveExpectedRevision,
-      }
+      })
+      setPendingFallbackVersion((v) => v + 1)
 
       syncFallbackAbortRef.current?.abort()
       const controller = new AbortController()
@@ -699,6 +711,14 @@ export function useRecallSession({
           signal: controller.signal,
         })
 
+        // Even if a queue reload happened while the fallback POST was in flight, a
+        // confirmed server acknowledgement for the same user safely resolves the
+        // retained fallback record without advancing the newly loaded queue.
+        if (outcome.status === 'confirmed' && activeUserIdRef.current === requestUserId) {
+          pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
+          setPendingFallbackVersion((v) => v + 1)
+        }
+
         if (
           outcome.status === 'aborted' ||
           seq !== syncFallbackSeqRef.current ||
@@ -714,8 +734,9 @@ export function useRecallSession({
         }
 
         if (outcome.status === 'stale_before_append') {
-          // Confirmed no ReviewEvent was persisted for this eventId: safe to reload latest queue
-          pendingFallbackReviewRef.current = null
+          // Confirmed no ReviewEvent was persisted for this eventId: safe to clear and reload latest queue
+          pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
+          setPendingFallbackVersion((v) => v + 1)
           setError(outcome.message)
           cardRateGuardRef.current.releaseOnFailure()
           setSubmittingRating(null)
@@ -724,22 +745,30 @@ export function useRecallSession({
         }
 
         if (outcome.status === 'permanent_error') {
-          pendingFallbackReviewRef.current = null
-          cardRateGuardRef.current.releaseOnFailure()
+          pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
+          setPendingFallbackVersion((v) => v + 1)
+          if (outcome.code === 'EVENT_ID_CONFLICT') {
+            // Server definitively established this eventId belongs to a different payload:
+            // rotate eventId ONLY here so a subsequent attempt does not loop on the same conflicting ID.
+            cardRateGuardRef.current.rotateEventIdOnDefinitiveConflict()
+          } else {
+            cardRateGuardRef.current.releaseOnFailure()
+          }
           setError(outcome.message)
           return
         }
 
         if (outcome.status === 'uncertain_retain_event') {
-          // Retain pendingFallbackReviewRef and cardRateGuardRef's original eventId:
-          // do NOT reload the queue or generate a replacement eventId!
+          // Retain pendingFallbackStoreRef entry and cardRateGuardRef's original eventId:
+          // do NOT reload the queue, advance the card, or generate a replacement eventId!
           cardRateGuardRef.current.releaseOnFailure()
           setError(outcome.message)
           return
         }
 
         // Confirmed persisted & reconciled on server
-        pendingFallbackReviewRef.current = null
+        pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
+        setPendingFallbackVersion((v) => v + 1)
         advanceAfterAcceptedReview({ bucket, nextIdx, nextQuestionId })
 
         if (reachedEnd) {
@@ -783,6 +812,14 @@ export function useRecallSession({
       return
     }
 
+    // Do not allow card removal to silently discard an unresolved uncertain fallback review
+    if (pendingFallbackStoreRef.current.hasForCard(userId, currentItem.prompt.questionId)) {
+      setError(
+        'This card has an unconfirmed review. Please retry saving it before removing it from Active Recall.'
+      )
+      return
+    }
+
     // Cancel any in-flight reveal for the removed card without touching review sync
     revealAbortRef.current?.abort()
     revealSeqRef.current += 1
@@ -792,7 +829,6 @@ export function useRecallSession({
     const result = applyOptimisticRecallRemoval({ queue, currentIdx, counts })
     if (!result.removedItem) return
 
-    pendingFallbackReviewRef.current = null
     const nextRemovedQuestionId = result.queue[result.currentIdx]?.prompt.questionId ?? null
     currentQuestionIdRef.current = nextRemovedQuestionId
     setCardViewId(cardRateGuardRef.current.resetForNewCardView(nextRemovedQuestionId))
@@ -810,6 +846,7 @@ export function useRecallSession({
       void loadQueueInternal()
     }
   }, [
+    userId,
     currentItem,
     submittingRating,
     queueStatus,
@@ -839,6 +876,11 @@ export function useRecallSession({
     upcomingReviews.next7Days +
     upcomingReviews.later
 
+  const hasPendingUncertainFallback = Boolean(
+    currentItem &&
+      pendingFallbackStoreRef.current.hasForCard(userId, currentItem.prompt.questionId)
+  )
+
   return {
     queue,
     counts,
@@ -854,6 +896,7 @@ export function useRecallSession({
     revealed,
     loadingReveal,
     submittingRating,
+    hasPendingUncertainFallback,
     error,
     bookmarkSyncSummary,
     loadQueue,

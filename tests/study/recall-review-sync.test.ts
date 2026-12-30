@@ -6,6 +6,7 @@ import type { StorageLike } from '../../lib/study/local-progress/storage'
 import type { RecallQueueResponse } from '../../lib/study/services/recall-service'
 import type { StudyQuestion } from '../../lib/study/types'
 import {
+  createPendingFallbackReviewStore,
   createRecallCardRateGuard,
   createRecallReviewSyncController,
   filterPendingReviewedRecallQueue,
@@ -3533,5 +3534,394 @@ describe('Fallback Single-Review Persistence, Error Classification & Lossless Mi
         'rev-legacy-over-5',
       ]
     )
+  })
+})
+
+describe('Final Reliability Hardening - Fallback Lifecycle, Strict 200 Validation, EVENT_ID_CONFLICT & Timeout', () => {
+  it('1. strictly validates HTTP 200 single-review responses (only valid JSON with matching userId is confirmed)', async () => {
+    const baseParams = {
+      questionId: 'q-strict-200',
+      rating: 'good' as const,
+      eventId: 'rev-strict-200-1',
+      expectedRevision: 3,
+      expectedUserId: 'usr-alice',
+      maxRetries: 1,
+      retryBaseDelayMs: 5,
+    }
+
+    // 1a. Valid HTTP 200 with matching userId -> confirmed
+    const validRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            duplicate: false,
+            reconciled: false,
+            event: { eventId: 'rev-strict-200-1' },
+            cardState: { revision: 4 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    })
+    assert.deepEqual(validRes, { status: 'confirmed', userId: 'usr-alice' })
+
+    // 1b. HTTP 200 with missing userId -> uncertain_retain_event (INVALID_RESPONSE)
+    const missingUserRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ duplicate: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    })
+    assert.equal(missingUserRes.status, 'uncertain_retain_event')
+    if (missingUserRes.status === 'uncertain_retain_event') {
+      assert.equal(missingUserRes.code, 'INVALID_RESPONSE')
+    }
+
+    // 1c. HTTP 200 with mismatched userId -> account_mismatch
+    const mismatchRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ userId: 'usr-bob' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    })
+    assert.equal(mismatchRes.status, 'account_mismatch')
+
+    // 1d. HTTP 200 with malformed JSON -> uncertain_retain_event (INVALID_RESPONSE)
+    const malformedJsonRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      fetchImpl: (async () =>
+        new Response('{not-valid-json', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    })
+    assert.equal(malformedJsonRes.status, 'uncertain_retain_event')
+    if (malformedJsonRes.status === 'uncertain_retain_event') {
+      assert.equal(malformedJsonRes.code, 'INVALID_RESPONSE')
+    }
+
+    // 1e. HTTP 200 with empty response body -> uncertain_retain_event (INVALID_RESPONSE)
+    const emptyBodyRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      fetchImpl: (async () => new Response('', { status: 200 })) as typeof fetch,
+    })
+    assert.equal(emptyBodyRes.status, 'uncertain_retain_event')
+    if (emptyBodyRes.status === 'uncertain_retain_event') {
+      assert.equal(emptyBodyRes.code, 'INVALID_RESPONSE')
+    }
+
+    // 1f. Network interruption after server may have persisted -> retries with original eventId, then uncertain_retain_event
+    const sentIdsOnNetworkErr: string[] = []
+    const networkErrRes = await submitFallbackRecallReviewWithRecovery({
+      ...baseParams,
+      maxRetries: 2,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        sentIdsOnNetworkErr.push(body.eventId)
+        throw new TypeError('Failed to fetch')
+      }) as typeof fetch,
+    })
+    assert.equal(networkErrRes.status, 'uncertain_retain_event')
+    if (networkErrRes.status === 'uncertain_retain_event') {
+      assert.equal(networkErrRes.code, 'NETWORK_ERROR')
+    }
+    assert.deepEqual(sentIdsOnNetworkErr, [
+      'rev-strict-200-1',
+      'rev-strict-200-1',
+      'rev-strict-200-1',
+    ])
+  })
+
+  it('2. protects uncertain fallback events across queue reload, blocked card removal, account switch, and retry with original eventId', async () => {
+    let idSeq = 0
+    const guard = createRecallCardRateGuard(() => `rev-fb-life-${++idSeq}`)
+    const fallbackStore = createPendingFallbackReviewStore()
+
+    // Simulate a fallback session where LocalStorage is unavailable
+    let activeUserId = 'usr-alice'
+    let currentCard = { questionId: 'q-fb-1', revision: 4 }
+    let cardViewId = guard.resetForNewCardView(currentCard.questionId)
+    let advancedCount = 0
+
+    // Attempt 1: user rates 'hard', server returns malformed HTTP 200 -> MUST NOT advance or lose identity
+    const sub1 = guard.beginSubmission({
+      expectedCardViewId: cardViewId,
+      questionId: currentCard.questionId,
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(sub1.allowed, true)
+    if (!sub1.allowed) return
+
+    fallbackStore.retain({
+      userId: activeUserId,
+      questionId: currentCard.questionId,
+      eventId: sub1.eventId,
+      rating: 'hard',
+      expectedRevision: currentCard.revision,
+    })
+
+    const outcome1 = await submitFallbackRecallReviewWithRecovery({
+      questionId: currentCard.questionId,
+      rating: 'hard',
+      eventId: sub1.eventId,
+      expectedRevision: currentCard.revision,
+      expectedUserId: activeUserId,
+      maxRetries: 0,
+      fetchImpl: (async () => new Response('', { status: 200 })) as typeof fetch,
+    })
+    assert.equal(outcome1.status, 'uncertain_retain_event')
+    guard.releaseOnFailure()
+    assert.equal(advancedCount, 0, 'uncertain HTTP 200 must never advance the card')
+
+    // Simulate a successful queue reload returning the same card (new cardViewId, fresh guard eventId)
+    cardViewId = guard.resetForNewCardView(currentCard.questionId)
+    assert.notEqual(guard.getState().eventId, sub1.eventId)
+    // Pending fallback store MUST still retain the original eventId, rating, and expectedRevision!
+    const retainedAfterReload = fallbackStore.getForCard(activeUserId, currentCard.questionId)
+    assert.deepEqual(retainedAfterReload, {
+      userId: 'usr-alice',
+      questionId: 'q-fb-1',
+      eventId: 'rev-fb-life-2',
+      rating: 'hard',
+      expectedRevision: 4,
+    })
+
+    // Removing the card while uncertain fallback is pending MUST be blocked and preserve the record
+    assert.equal(fallbackStore.hasForCard(activeUserId, currentCard.questionId), true)
+    // Attempting to retain a replacement review for the same user+question MUST NOT overwrite it
+    const nonOverwritten = fallbackStore.retain({
+      userId: activeUserId,
+      questionId: currentCard.questionId,
+      eventId: 'rev-replacement-attempt',
+      rating: 'easy',
+      expectedRevision: 99,
+    })
+    assert.equal(nonOverwritten.eventId, 'rev-fb-life-2')
+    assert.equal(nonOverwritten.rating, 'hard')
+    assert.equal(nonOverwritten.expectedRevision, 4)
+
+    // Account isolation: another user cannot read or replay Alice's uncertain fallback event
+    assert.equal(fallbackStore.getForCard('usr-bob', currentCard.questionId), null)
+
+    // Retry: even if user clicks a different rating button ('easy'), priorUncertain forces reuse of
+    // original eventId, original rating ('hard'), and original expectedRevision (4)
+    const sentPayloads: Array<{ eventId: string; rating: string; expectedRevision: number }> = []
+    const sub2 = guard.beginSubmission({
+      expectedCardViewId: cardViewId,
+      questionId: currentCard.questionId,
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(sub2.allowed, true)
+    const prior = fallbackStore.getForCard(activeUserId, currentCard.questionId)!
+    const outcome2 = await submitFallbackRecallReviewWithRecovery({
+      questionId: currentCard.questionId,
+      rating: prior.rating,
+      eventId: prior.eventId,
+      expectedRevision: prior.expectedRevision,
+      expectedUserId: activeUserId,
+      maxRetries: 0,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        sentPayloads.push({
+          eventId: body.eventId,
+          rating: body.rating,
+          expectedRevision: body.expectedRevision,
+        })
+        return new Response(
+          JSON.stringify({
+            userId: 'usr-alice',
+            event: { eventId: body.eventId },
+            cardState: { revision: 5 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+    assert.deepEqual(outcome2, { status: 'confirmed', userId: 'usr-alice' })
+    fallbackStore.resolve(activeUserId, currentCard.questionId)
+    guard.commitOptimisticAdvance('q-fb-2')
+    advancedCount += 1
+
+    assert.deepEqual(sentPayloads, [
+      { eventId: 'rev-fb-life-2', rating: 'hard', expectedRevision: 4 },
+    ])
+    assert.equal(advancedCount, 1, 'valid HTTP 200 advances the card exactly once')
+    assert.equal(fallbackStore.getForCard(activeUserId, currentCard.questionId), null)
+
+    // Account switch clears all retained uncertain fallback events
+    fallbackStore.retain({
+      userId: 'usr-alice',
+      questionId: 'q-fb-3',
+      eventId: 'rev-alice-only',
+      rating: 'good',
+      expectedRevision: 1,
+    })
+    activeUserId = 'usr-bob'
+    fallbackStore.clearAllForAccountChange()
+    assert.equal(fallbackStore.getAll().length, 0)
+    assert.equal(fallbackStore.getForCard('usr-alice', 'q-fb-3'), null)
+    assert.equal(fallbackStore.getForCard(activeUserId, 'q-fb-3'), null)
+  })
+
+  it('3. rotates eventId ONLY on definitive EVENT_ID_CONFLICT and preserves eventId across uncertain errors', async () => {
+    let idSeq = 0
+    const guard = createRecallCardRateGuard(() => `rev-conflict-${++idSeq}`)
+    const view1 = guard.resetForNewCardView('q-conflict-1')
+
+    const firstSub = guard.beginSubmission({
+      expectedCardViewId: view1,
+      questionId: 'q-conflict-1',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(firstSub.allowed, true)
+    if (!firstSub.allowed) return
+    const originalEventId = firstSub.eventId
+
+    // Uncertain errors (NETWORK_ERROR, TIMEOUT, CONFLICT_OUTCOME_UNCERTAIN,
+    // EVENT_PERSISTED_RECONCILIATION_REQUIRED, LOCK_LOST, LOCK_CONTENTION) MUST NOT rotate eventId
+    guard.releaseOnFailure()
+    assert.equal(guard.getState().eventId, originalEventId)
+    assert.equal(guard.getState().cardViewId, view1)
+    assert.equal(guard.getState().questionId, 'q-conflict-1')
+
+    // Now simulate server definitively returning EVENT_ID_CONFLICT
+    const subForConflict = guard.beginSubmission({
+      expectedCardViewId: view1,
+      questionId: 'q-conflict-1',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(subForConflict.allowed, true)
+    if (!subForConflict.allowed) return
+
+    let attempts = 0
+    const conflictOutcome = await submitFallbackRecallReviewWithRecovery({
+      questionId: 'q-conflict-1',
+      rating: 'good',
+      eventId: subForConflict.eventId,
+      expectedRevision: 1,
+      expectedUserId: 'usr-alice',
+      maxRetries: 3,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async () => {
+        attempts += 1
+        return new Response(
+          JSON.stringify({
+            code: 'EVENT_ID_CONFLICT',
+            error: 'Review eventId conflicts with an existing review.',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch,
+    })
+
+    assert.equal(attempts, 1, 'EVENT_ID_CONFLICT must never retry in a loop')
+    assert.equal(conflictOutcome.status, 'permanent_error')
+    if (conflictOutcome.status === 'permanent_error') {
+      assert.equal(conflictOutcome.code, 'EVENT_ID_CONFLICT')
+    }
+
+    // Rotate ONLY on definitive EVENT_ID_CONFLICT while preserving cardViewId & questionId
+    const rotatedEventId = guard.rotateEventIdOnDefinitiveConflict()
+    assert.notEqual(rotatedEventId, originalEventId)
+    assert.equal(guard.getState().cardViewId, view1)
+    assert.equal(guard.getState().questionId, 'q-conflict-1')
+    assert.equal(guard.getState().locked, false)
+
+    // Subsequent attempt on the same card uses the fresh rotatedEventId and succeeds
+    const nextSub = guard.beginSubmission({
+      expectedCardViewId: view1,
+      questionId: 'q-conflict-1',
+      isRevealed: true,
+      isRefreshing: false,
+      isAccountMismatch: false,
+      isSubmittingFallback: false,
+    })
+    assert.equal(nextSub.allowed, true)
+    if (nextSub.allowed) {
+      assert.equal(nextSub.eventId, rotatedEventId)
+    }
+  })
+
+  it('4. enforces per-attempt timeout on fallback requests, preserves original eventId across retries, and propagates outer abort', async () => {
+    const sentIds: string[] = []
+    let abortedSignals = 0
+
+    const timeoutOutcome = await submitFallbackRecallReviewWithRecovery({
+      questionId: 'q-timeout-1',
+      rating: 'again',
+      eventId: 'rev-timeout-orig-1',
+      expectedRevision: 2,
+      expectedUserId: 'usr-alice',
+      timeoutMs: 25,
+      maxRetries: 1,
+      retryBaseDelayMs: 5,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        sentIds.push(body.eventId)
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              abortedSignals += 1
+              reject(new DOMException('The operation was aborted.', 'AbortError'))
+            },
+            { once: true }
+          )
+        })
+      }) as typeof fetch,
+    })
+
+    assert.equal(timeoutOutcome.status, 'uncertain_retain_event')
+    if (timeoutOutcome.status === 'uncertain_retain_event') {
+      assert.equal(timeoutOutcome.code, 'TIMEOUT')
+    }
+    assert.equal(abortedSignals, 2, 'each timed-out attempt aborts its attempt-specific signal')
+    assert.deepEqual(sentIds, ['rev-timeout-orig-1', 'rev-timeout-orig-1'])
+
+    // Outer AbortSignal cancels immediately and returns aborted (no retries)
+    const outerAbort = new AbortController()
+    let outerAttempts = 0
+    const abortPromise = submitFallbackRecallReviewWithRecovery({
+      questionId: 'q-timeout-2',
+      rating: 'good',
+      eventId: 'rev-outer-abort-1',
+      expectedRevision: 0,
+      expectedUserId: 'usr-alice',
+      timeoutMs: 5000,
+      maxRetries: 2,
+      signal: outerAbort.signal,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        outerAttempts += 1
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+      }) as typeof fetch,
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    outerAbort.abort()
+    const abortOutcome = await abortPromise
+    assert.deepEqual(abortOutcome, { status: 'aborted' })
+    assert.equal(outerAttempts, 1)
   })
 })

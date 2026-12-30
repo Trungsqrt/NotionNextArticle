@@ -1873,6 +1873,12 @@ export interface RecallCardRateGuard {
   commitOptimisticAdvance(nextQuestionId: string | null): number
   onCardViewCommitted(committedCardViewId: number): void
   releaseOnFailure(): void
+  /**
+   * Releases the lock and rotates ONLY the eventId after the server definitively
+   * rejects the current eventId as belonging to a different payload (EVENT_ID_CONFLICT).
+   * Preserves cardViewId and activeQuestionId. Never call for uncertain outcomes.
+   */
+  rotateEventIdOnDefinitiveConflict(): string
   resetForNewCardView(nextQuestionId: string | null): number
 }
 
@@ -1946,12 +1952,107 @@ export function createRecallCardRateGuard(
       locked = false
     },
 
+    rotateEventIdOnDefinitiveConflict(): string {
+      currentEventId = eventIdGenerator()
+      locked = false
+      return currentEventId
+    },
+
     resetForNewCardView(nextQuestionId: string | null): number {
       cardViewId += 1
       activeQuestionId = nextQuestionId
       currentEventId = eventIdGenerator()
       locked = false
       return cardViewId
+    },
+  }
+}
+
+export interface PendingFallbackReviewRecord {
+  userId: string
+  questionId: string
+  eventId: string
+  rating: StudyRating
+  expectedRevision: number
+}
+
+export interface PendingFallbackReviewStore {
+  getForCard(userId: string, questionId: string): PendingFallbackReviewRecord | null
+  hasForCard(userId: string, questionId: string): boolean
+  hasAnyForUser(userId: string): boolean
+  /**
+   * Retains an uncertain fallback review identity for (userId, questionId).
+   * Never overwrites an already-retained uncertain entry for the same user & card.
+   */
+  retain(record: PendingFallbackReviewRecord): PendingFallbackReviewRecord
+  /**
+   * Removes the retained entry ONLY after definitive resolution (confirmed persistence,
+   * confirmed stale_before_append, definitive permanent_error, or durable outbox handoff).
+   */
+  resolve(userId: string, questionId: string): void
+  /** Clears all entries on account mismatch or authenticated user change. */
+  clearAllForAccountChange(): void
+  getAll(): PendingFallbackReviewRecord[]
+}
+
+/**
+ * In-memory store protecting uncertain synchronous fallback review identities across
+ * queue reloads, filter switches, and blocked card removals within a tab session.
+ *
+ * Limitation: because this store is used only when durable LocalStorage is unavailable,
+ * it cannot survive a full page reload or browser termination.
+ */
+export function createPendingFallbackReviewStore(): PendingFallbackReviewStore {
+  const byQuestion = new Map<string, PendingFallbackReviewRecord>()
+
+  return {
+    getForCard(userId: string, questionId: string): PendingFallbackReviewRecord | null {
+      const existing = byQuestion.get(questionId)
+      if (!existing || existing.userId !== userId) return null
+      return existing
+    },
+
+    hasForCard(userId: string, questionId: string): boolean {
+      const existing = byQuestion.get(questionId)
+      return Boolean(existing && existing.userId === userId)
+    },
+
+    hasAnyForUser(userId: string): boolean {
+      for (const entry of byQuestion.values()) {
+        if (entry.userId === userId) return true
+      }
+      return false
+    },
+
+    retain(record: PendingFallbackReviewRecord): PendingFallbackReviewRecord {
+      const existing = byQuestion.get(record.questionId)
+      if (existing && existing.userId === record.userId) {
+        return existing
+      }
+      const frozen: PendingFallbackReviewRecord = {
+        userId: record.userId,
+        questionId: record.questionId,
+        eventId: record.eventId,
+        rating: record.rating,
+        expectedRevision: record.expectedRevision,
+      }
+      byQuestion.set(record.questionId, frozen)
+      return frozen
+    },
+
+    resolve(userId: string, questionId: string): void {
+      const existing = byQuestion.get(questionId)
+      if (existing && existing.userId === userId) {
+        byQuestion.delete(questionId)
+      }
+    },
+
+    clearAllForAccountChange(): void {
+      byQuestion.clear()
+    },
+
+    getAll(): PendingFallbackReviewRecord[] {
+      return Array.from(byQuestion.values())
     },
   }
 }
@@ -1975,18 +2076,102 @@ const FALLBACK_RETRYABLE_CODES = new Set([
   'PERSISTENCE_FAILED',
 ])
 
+function validateSingleReviewSuccessPayload(
+  raw: unknown,
+  expectedUserId: string,
+  expectedEventId: string
+):
+  | { ok: true; userId: string }
+  | { ok: false; accountMismatch: boolean; code: string; message: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      accountMismatch: false,
+      code: 'INVALID_RESPONSE',
+      message: 'Could not verify review confirmation from server. Please retry safely.',
+    }
+  }
+
+  const obj = raw as Record<string, unknown>
+  const responseUserId = typeof obj.userId === 'string' ? normalizeId(obj.userId) : ''
+  if (!responseUserId) {
+    return {
+      ok: false,
+      accountMismatch: false,
+      code: 'INVALID_RESPONSE',
+      message: 'Could not verify review confirmation from server. Please retry safely.',
+    }
+  }
+
+  if (responseUserId !== expectedUserId) {
+    return {
+      ok: false,
+      accountMismatch: true,
+      code: 'ACCOUNT_MISMATCH',
+      message: 'Signed-in account changed in another tab. Reload the page to continue.',
+    }
+  }
+
+  // Optional contract verification when established response fields are present
+  if (obj.event !== undefined) {
+    if (!obj.event || typeof obj.event !== 'object' || Array.isArray(obj.event)) {
+      return {
+        ok: false,
+        accountMismatch: false,
+        code: 'INVALID_RESPONSE',
+        message: 'Could not verify review confirmation from server. Please retry safely.',
+      }
+    }
+    const evObj = obj.event as Record<string, unknown>
+    if (evObj.eventId !== undefined && evObj.eventId !== expectedEventId) {
+      return {
+        ok: false,
+        accountMismatch: false,
+        code: 'INVALID_RESPONSE',
+        message: 'Could not verify review confirmation from server. Please retry safely.',
+      }
+    }
+  }
+
+  if (obj.cardState !== undefined) {
+    if (!obj.cardState || typeof obj.cardState !== 'object' || Array.isArray(obj.cardState)) {
+      return {
+        ok: false,
+        accountMismatch: false,
+        code: 'INVALID_RESPONSE',
+        message: 'Could not verify review confirmation from server. Please retry safely.',
+      }
+    }
+    const csObj = obj.cardState as Record<string, unknown>
+    if (csObj.revision !== undefined && !isValidRevisionNumber(csObj.revision)) {
+      return {
+        ok: false,
+        accountMismatch: false,
+        code: 'INVALID_RESPONSE',
+        message: 'Could not verify review confirmation from server. Please retry safely.',
+      }
+    }
+  }
+
+  return { ok: true, userId: responseUserId }
+}
+
 /**
  * Synchronous single-review fallback used only when durable LocalStorage outbox
  * enqueue fails (unavailable/quota/full).
  *
  * Guarantees:
+ * - Strictly validates HTTP 200 JSON responses (requires non-empty userId === expectedUserId)
+ *   before treating a review as confirmed.
+ * - Bounds each request attempt with an attempt-specific AbortController + timeout while
+ *   propagating outer cancellation.
  * - Reuses the exact same `eventId` across bounded retries when a ReviewEvent
  *   was already appended (`EVENT_PERSISTED_RECONCILIATION_REQUIRED`) or the
- *   outcome is uncertain (`CONFLICT_OUTCOME_UNCERTAIN`, `LOCK_LOST`, 5xx, network).
+ *   outcome is uncertain (`CONFLICT_OUTCOME_UNCERTAIN`, `LOCK_LOST`, `TIMEOUT`, 5xx, network).
  * - Never blindly retries pre-append stale revisions (`REVISION_STALE_BEFORE_APPEND`)
  *   or permanent conflicts (`EVENT_ID_CONFLICT`).
- * - Returns `uncertain_retain_event` when retries exhaust so the caller retains the
- *   original `eventId` instead of reloading the queue and discarding event identity.
+ * - Returns `uncertain_retain_event` when retries exhaust or response is invalid so the
+ *   caller retains the original `eventId` instead of advancing or discarding event identity.
  */
 export async function submitFallbackRecallReviewWithRecovery(params: {
   questionId: string
@@ -1996,6 +2181,7 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
   expectedUserId: string
   signal?: AbortSignal
   fetchImpl?: typeof fetch
+  timeoutMs?: number
   maxRetries?: number
   retryBaseDelayMs?: number
   maxRetryAfterMs?: number
@@ -2009,12 +2195,14 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
     expectedUserId,
     signal,
     fetchImpl = (...args: Parameters<typeof fetch>) => fetch(...args),
+    timeoutMs = 15_000,
     maxRetries = 2,
     retryBaseDelayMs = 400,
     maxRetryAfterMs = 15_000,
     sleepFn = sleepWithAbort,
   } = params
 
+  const cleanExpectedUserId = normalizeId(expectedUserId)
   let attempt = 0
 
   while (true) {
@@ -2027,6 +2215,15 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
     let lastCode = 'PERSISTENCE_FAILED'
     let lastMessage = 'Could not save your review. Please try again.'
 
+    const attemptController = new AbortController()
+    let timedOut = false
+    const onOuterAbort = () => attemptController.abort()
+    signal?.addEventListener('abort', onOuterAbort, { once: true })
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true
+      attemptController.abort()
+    }, timeoutMs)
+
     try {
       const res = await fetchImpl('/api/study/recall/review', {
         method: 'POST',
@@ -2037,9 +2234,9 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
           rating,
           eventId,
           expectedRevision,
-          expectedUserId,
+          expectedUserId: cleanExpectedUserId,
         }),
-        signal,
+        signal: attemptController.signal,
       } as RequestInit)
 
       if (signal?.aborted) {
@@ -2047,89 +2244,124 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
       }
 
       if (res.ok) {
-        const savedBody = (await res.json().catch(() => null)) as { userId?: string } | null
-        if (signal?.aborted) {
-          return { status: 'aborted' }
+        let savedBody: unknown
+        try {
+          savedBody = await res.json()
+        } catch {
+          if (signal?.aborted) {
+            return { status: 'aborted' }
+          }
+          if (timedOut) {
+            retryable = true
+            lastCode = 'TIMEOUT'
+            lastMessage =
+              'Review request timed out before confirmation. Please retry to reconcile safely.'
+          } else {
+            return {
+              status: 'uncertain_retain_event',
+              code: 'INVALID_RESPONSE',
+              message: 'Could not verify review confirmation from server. Please retry safely.',
+            }
+          }
+          savedBody = undefined
         }
-        if (savedBody?.userId !== undefined && savedBody.userId !== expectedUserId) {
+
+        if (!retryable) {
+          if (signal?.aborted) {
+            return { status: 'aborted' }
+          }
+          const validated = validateSingleReviewSuccessPayload(
+            savedBody,
+            cleanExpectedUserId,
+            eventId
+          )
+          if (!validated.ok) {
+            if (validated.accountMismatch) {
+              return {
+                status: 'account_mismatch',
+                message: validated.message,
+              }
+            }
+            return {
+              status: 'uncertain_retain_event',
+              code: validated.code,
+              message: validated.message,
+            }
+          }
+          return { status: 'confirmed', userId: validated.userId }
+        }
+      } else {
+        const errBody = (await res.json().catch(() => null)) as {
+          code?: string
+          error?: string
+        } | null
+        const code = typeof errBody?.code === 'string' ? errBody.code : undefined
+        const serverMessage = typeof errBody?.error === 'string' ? errBody.error : undefined
+
+        if (res.status === 403 && code === 'ACCOUNT_MISMATCH') {
           return {
             status: 'account_mismatch',
-            message: 'Signed-in account changed in another tab. Reload the page to continue.',
+            message:
+              serverMessage ||
+              'Signed-in account changed in another tab. Reload the page to continue.',
           }
         }
-        return { status: 'confirmed', userId: expectedUserId }
-      }
 
-      const errBody = (await res.json().catch(() => null)) as {
-        code?: string
-        error?: string
-      } | null
-      const code = typeof errBody?.code === 'string' ? errBody.code : undefined
-      const serverMessage = typeof errBody?.error === 'string' ? errBody.error : undefined
-
-      if (res.status === 403 && code === 'ACCOUNT_MISMATCH') {
-        return {
-          status: 'account_mismatch',
-          message:
-            serverMessage ||
-            'Signed-in account changed in another tab. Reload the page to continue.',
+        if (code === 'REVISION_STALE_BEFORE_APPEND' || code === 'QUESTION_NOT_BOOKMARKED') {
+          return {
+            status: 'stale_before_append',
+            code,
+            message:
+              code === 'QUESTION_NOT_BOOKMARKED'
+                ? 'This question was removed from Active Recall on another device or tab. Reloading the latest queue…'
+                : 'This card was updated on another device or tab. Reloading the latest queue…',
+          }
         }
-      }
 
-      if (code === 'REVISION_STALE_BEFORE_APPEND' || code === 'QUESTION_NOT_BOOKMARKED') {
-        return {
-          status: 'stale_before_append',
-          code,
-          message:
-            code === 'QUESTION_NOT_BOOKMARKED'
-              ? 'This question was removed from Active Recall on another device or tab. Reloading the latest queue…'
-              : 'This card was updated on another device or tab. Reloading the latest queue…',
+        if (
+          code === 'EVENT_ID_CONFLICT' ||
+          code === 'QUESTION_NOT_AVAILABLE' ||
+          code === 'EXAM_NOT_AVAILABLE' ||
+          res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404
+        ) {
+          return {
+            status: 'permanent_error',
+            code: code || `HTTP_${res.status}`,
+            message:
+              serverMessage ||
+              (res.status === 401 || res.status === 403
+                ? 'Session expired — sign in again to save your review.'
+                : 'Could not save your review.'),
+          }
         }
-      }
 
-      if (
-        code === 'EVENT_ID_CONFLICT' ||
-        code === 'QUESTION_NOT_AVAILABLE' ||
-        code === 'EXAM_NOT_AVAILABLE' ||
-        res.status === 400 ||
-        res.status === 401 ||
-        res.status === 403 ||
-        res.status === 404
-      ) {
-        return {
-          status: 'permanent_error',
-          code: code || `HTTP_${res.status}`,
-          message:
-            serverMessage ||
-            (res.status === 401 || res.status === 403
-              ? 'Session expired — sign in again to save your review.'
-              : 'Could not save your review.'),
+        const retryAfterMs = parseRetryAfterHeaderMs(
+          res.headers?.get?.('retry-after') ?? null,
+          maxRetryAfterMs
+        )
+        if (retryAfterMs !== null) {
+          retryDelayMs = retryAfterMs
         }
-      }
 
-      const retryAfterMs = parseRetryAfterHeaderMs(
-        res.headers?.get?.('retry-after') ?? null,
-        maxRetryAfterMs
-      )
-      if (retryAfterMs !== null) {
-        retryDelayMs = retryAfterMs
-      }
-
-      if ((code && FALLBACK_RETRYABLE_CODES.has(code)) || TRANSIENT_HTTP_STATUSES.has(res.status)) {
-        retryable = true
-        lastCode = code || `HTTP_${res.status}`
-        lastMessage =
-          code === 'EVENT_PERSISTED_RECONCILIATION_REQUIRED'
-            ? 'Your review was recorded, but card reconciliation did not finish yet. Click the same rating again to retry safely.'
-            : serverMessage ||
-              'Could not confirm whether your review was saved. Please retry without reloading.'
-      } else {
-        return {
-          status: 'uncertain_retain_event',
-          code: code || `HTTP_${res.status}`,
-          message:
-            serverMessage ||
-            'Could not confirm whether your review was saved. Please retry.',
+        if ((code && FALLBACK_RETRYABLE_CODES.has(code)) || TRANSIENT_HTTP_STATUSES.has(res.status)) {
+          retryable = true
+          lastCode = code || `HTTP_${res.status}`
+          lastMessage =
+            code === 'EVENT_PERSISTED_RECONCILIATION_REQUIRED'
+              ? 'Your review was recorded, but card reconciliation did not finish yet. Click the same rating again to retry safely.'
+              : serverMessage ||
+                'Could not confirm whether your review was saved. Please retry without reloading.'
+        } else {
+          return {
+            status: 'uncertain_retain_event',
+            code: code || `HTTP_${res.status}`,
+            message:
+              serverMessage ||
+              'Could not confirm whether your review was saved. Please retry.',
+          }
         }
       }
     } catch {
@@ -2137,9 +2369,18 @@ export async function submitFallbackRecallReviewWithRecovery(params: {
         return { status: 'aborted' }
       }
       retryable = true
-      lastCode = 'NETWORK_ERROR'
-      lastMessage =
-        'Connection interrupted before your review was confirmed. Please retry to reconcile safely.'
+      if (timedOut) {
+        lastCode = 'TIMEOUT'
+        lastMessage =
+          'Review request timed out before confirmation. Please retry to reconcile safely.'
+      } else {
+        lastCode = 'NETWORK_ERROR'
+        lastMessage =
+          'Connection interrupted before your review was confirmed. Please retry to reconcile safely.'
+      }
+    } finally {
+      clearTimeout(timeoutTimer)
+      signal?.removeEventListener('abort', onOuterAbort)
     }
 
     if (!retryable || attempt >= maxRetries) {
