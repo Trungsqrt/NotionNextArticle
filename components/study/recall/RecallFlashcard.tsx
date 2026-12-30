@@ -60,6 +60,7 @@ export interface RecallFlashcardProps {
   revealed: RevealedRecallAnswer | null
   loadingReveal: boolean
   submittingRating: StudyRating | null
+  hasPendingUncertainFallback?: boolean
   error: string
   bookmarkSyncSummary: RecallBookmarkSyncSummary
   onToggleChoices: () => void
@@ -86,6 +87,7 @@ export function RecallFlashcard({
   revealed,
   loadingReveal,
   submittingRating,
+  hasPendingUncertainFallback = false,
   error,
   bookmarkSyncSummary,
   onToggleChoices,
@@ -164,9 +166,13 @@ export function RecallFlashcard({
           </div>
           <button
             type="button"
-            disabled={Boolean(submittingRating) || isRefreshing}
+            disabled={Boolean(submittingRating) || isRefreshing || hasPendingUncertainFallback}
             onClick={onRemoveFromRecall}
-            title="Remove this question from Active Recall without deleting its review history"
+            title={
+              hasPendingUncertainFallback
+                ? 'Retry saving the unconfirmed review on this card before removing it from Active Recall'
+                : 'Remove this question from Active Recall without deleting its review history'
+            }
             className="px-2.5 py-1 rounded-zen border border-rice-paper-400/70 dark:border-tea-slate-50/60 text-xs font-medium text-ink-500 dark:text-sage-400 hover:border-earth-rust/50 hover:text-[#7A4932] dark:hover:border-rose-400/50 dark:hover:text-[#E2BBA2] transition-colors duration-150 motion-reduce:transition-none disabled:opacity-45"
           >
             Remove from Recall

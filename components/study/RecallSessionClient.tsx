@@ -75,6 +75,7 @@ export default function RecallSessionClient({ userId }: { userId: string }) {
       revealed={session.revealed}
       loadingReveal={session.loadingReveal}
       submittingRating={session.submittingRating}
+      hasPendingUncertainFallback={session.hasPendingUncertainFallback}
       error={session.error}
       bookmarkSyncSummary={session.bookmarkSyncSummary}
       onToggleChoices={session.toggleChoices}
