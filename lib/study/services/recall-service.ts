@@ -48,6 +48,8 @@ import type {
 } from '../types'
 import { buildCardStateKey, toQuestionPrompt } from '../schemas'
 import {
+  DistributedLockLostError,
+  DistributedLockUnavailableError,
   withDistributedLock,
   type DistributedLockLease,
   type DistributedLockOptions,
@@ -746,4 +748,126 @@ export async function submitRecallReview(
     },
     input.lockOptions
   )
+}
+
+export interface ClassifiedRecallReviewError {
+  status: number
+  code: string
+  error: string
+  expectedRevision?: number
+  actualRevision?: number
+}
+
+/**
+ * Shared server-side error classification for both single-event (`/api/study/recall/review`)
+ * and batch (`/api/study/recall/review/batch`) endpoints.
+ *
+ * Crucially distinguishes `ConcurrencyConflictError` into:
+ * - `LOCK_CONTENTION` (503) for distributed lock acquisition timeouts (-1, -1)
+ * - `EVENT_PERSISTED_RECONCILIATION_REQUIRED` (409) when `ReviewEvent` was already appended
+ *   for this user/question/rating and only CardState reconciliation is needed
+ * - `EVENT_ID_CONFLICT` (409) when `eventId` exists for a different user/question/rating
+ *   (without leaking any details about other users' events)
+ * - `REVISION_STALE_BEFORE_APPEND` (409) when no `ReviewEvent` exists and revision is stale
+ * - `CONFLICT_OUTCOME_UNCERTAIN` (503) when verifying event existence itself fails
+ */
+export async function classifyRecallReviewError(
+  item: {
+    eventId: string
+    questionId: string
+    rating: string
+  },
+  userId: string,
+  err: unknown,
+  repos: StudyRepositories
+): Promise<ClassifiedRecallReviewError> {
+  if (err instanceof RecallServiceError) {
+    return {
+      status: err.status,
+      code: err.code,
+      error: err.message,
+    }
+  }
+  if (err instanceof ConcurrencyConflictError) {
+    if (err.expectedRevision === -1 && err.actualRevision === -1) {
+      return {
+        status: 503,
+        code: 'LOCK_CONTENTION',
+        error: 'Review is temporarily locked by another request. Please retry.',
+      }
+    }
+
+    try {
+      const existingEvent = await repos.reviewEvents.findByEventId(item.eventId)
+      const validExpectedRev =
+        Number.isSafeInteger(err.expectedRevision) && err.expectedRevision >= 0
+          ? err.expectedRevision
+          : undefined
+      const validActualRev =
+        Number.isSafeInteger(err.actualRevision) && err.actualRevision >= 0
+          ? err.actualRevision
+          : undefined
+
+      if (existingEvent) {
+        if (
+          existingEvent.userId === userId &&
+          existingEvent.questionId === item.questionId &&
+          existingEvent.rating === item.rating
+        ) {
+          return {
+            status: 409,
+            code: 'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
+            error: 'Review was recorded and requires card state reconciliation. Retrying.',
+            expectedRevision: validExpectedRev,
+            actualRevision: validActualRev,
+          }
+        }
+        return {
+          status: 409,
+          code: 'EVENT_ID_CONFLICT',
+          error: 'Review event ID conflicts with a previous submission.',
+        }
+      }
+
+      return {
+        status: 409,
+        code: 'REVISION_STALE_BEFORE_APPEND',
+        error: 'This card was updated on another device or tab. Please refresh the queue.',
+        expectedRevision: validExpectedRev,
+        actualRevision: validActualRev,
+      }
+    } catch {
+      return {
+        status: 503,
+        code: 'CONFLICT_OUTCOME_UNCERTAIN',
+        error: 'Could not verify whether your review was saved. Please retry.',
+      }
+    }
+  }
+  if (err instanceof DistributedLockLostError) {
+    return {
+      status: 409,
+      code: err.code,
+      error: 'Review lock expired before completion. Please retry.',
+    }
+  }
+  if (err instanceof EventIdConflictError) {
+    return {
+      status: 409,
+      code: err.code,
+      error: 'Review event ID conflicts with a previous submission.',
+    }
+  }
+  if (err instanceof DistributedLockUnavailableError) {
+    return {
+      status: 503,
+      code: err.code,
+      error: 'Review synchronization is temporarily unavailable. Please retry.',
+    }
+  }
+  return {
+    status: 503,
+    code: 'PERSISTENCE_FAILED',
+    error: 'Unable to save review right now.',
+  }
 }

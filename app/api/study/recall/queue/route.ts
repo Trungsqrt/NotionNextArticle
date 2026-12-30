@@ -34,115 +34,50 @@ function logUnexpectedRecallQueueError(method: 'GET' | 'POST', err: unknown): vo
     route: '/api/study/recall/queue',
     method,
     errorName: typeof e.name === 'string' ? e.name : 'UnknownError',
-    code: typeof e.code === 'string' ? e.code : typeof e.notionCode === 'string' ? e.notionCode : undefined,
+    code:
+      typeof e.code === 'string'
+        ? e.code
+        : typeof e.notionCode === 'string'
+          ? e.notionCode
+          : undefined,
     status: typeof e.status === 'number' ? e.status : undefined,
   })
 }
 
-export async function GET(request: Request) {
+async function handleRecallQueueRequest(
+  request: Request,
+  method: 'GET' | 'POST',
+  extractParams: (
+    userId: string
+  ) => Promise<
+    | {
+        ok: true
+        examId?: string
+        limit: number
+        expectedUserId?: string
+        timeZone: string
+      }
+    | { ok: false; response: NextResponse }
+  >
+): Promise<NextResponse> {
   const rate = checkApiRateLimit(getClientIp(request), 'study-recall-queue', 60, 60 * 1000)
   if (!rate.allowed) {
     return NextResponse.json(
       { error: 'Too many requests' },
-      { status: 429, headers: { ...NO_STORE_PRIVATE_HEADERS, 'Retry-After': String(rate.retryAfterSec) } }
+      {
+        status: 429,
+        headers: { ...NO_STORE_PRIVATE_HEADERS, 'Retry-After': String(rate.retryAfterSec) },
+      }
     )
   }
 
   const guard = await requireStudyApiSession(request)
   if (!guard.ok) return guard.response
 
-  const { searchParams } = new URL(request.url)
-  const examId = searchParams.get('examId')?.trim() || undefined
-  const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10)
-  const limit = Number.isFinite(rawLimit) ? rawLimit : 20
-  const timeZone = normalizeIanaTimeZone(searchParams.get('timeZone'))
+  const extracted = await extractParams(guard.user.userId)
+  if (!extracted.ok) return extracted.response
 
-  let expectedUserId: string | undefined
-  if (searchParams.has('expectedUserId')) {
-    const parsedExpected = stableIdSchema.safeParse(searchParams.get('expectedUserId'))
-    if (!parsedExpected.success) {
-      return NextResponse.json(
-        { error: 'Invalid expectedUserId' },
-        { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    expectedUserId = parsedExpected.data
-    if (expectedUserId !== guard.user.userId) {
-      return NextResponse.json(
-        {
-          error: 'Signed-in account changed. Please refresh Active Recall.',
-          code: 'ACCOUNT_MISMATCH',
-        },
-        { status: 403, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-  }
-
-  try {
-    const repos = createNotionStudyRepositories()
-    if (!repos.bookmarks) {
-      return NextResponse.json(
-        { error: 'Study Bookmarks database is not configured.' },
-        { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    // Authoritative server-side bookmarks are loaded inside getRecallQueue for guard.user.userId
-    const queue = await getRecallQueue(guard.user.userId, repos, {
-      examId,
-      limit,
-      expectedUserId,
-      timeZone,
-    })
-    return NextResponse.json(
-      { ...queue, userId: guard.user.userId },
-      { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
-    )
-  } catch (err) {
-    if (err instanceof RecallServiceError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    logUnexpectedRecallQueueError('GET', err)
-    return NextResponse.json(
-      { error: 'Unable to load recall queue right now.' },
-      { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
-    )
-  }
-}
-
-export async function POST(request: Request) {
-  const rate = checkApiRateLimit(getClientIp(request), 'study-recall-queue', 60, 60 * 1000)
-  if (!rate.allowed) {
-    return NextResponse.json(
-      { error: 'Too many requests' },
-      { status: 429, headers: { ...NO_STORE_PRIVATE_HEADERS, 'Retry-After': String(rate.retryAfterSec) } }
-    )
-  }
-
-  const guard = await requireStudyApiSession(request)
-  if (!guard.ok) return guard.response
-
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json(
-      { error: 'Invalid JSON request body.' },
-      { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
-    )
-  }
-
-  const parsed = recallQueuePostSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Invalid recall queue request parameters.' },
-      { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
-    )
-  }
-
-  if (parsed.data.expectedUserId && parsed.data.expectedUserId !== guard.user.userId) {
+  if (extracted.expectedUserId && extracted.expectedUserId !== guard.user.userId) {
     return NextResponse.json(
       {
         error: 'Signed-in account changed. Please refresh Active Recall.',
@@ -162,10 +97,10 @@ export async function POST(request: Request) {
     }
     // Authoritative server-side bookmarks are loaded inside getRecallQueue for guard.user.userId
     const queue = await getRecallQueue(guard.user.userId, repos, {
-      examId: parsed.data.examId || undefined,
-      limit: parsed.data.limit ?? 20,
-      expectedUserId: parsed.data.expectedUserId,
-      timeZone: normalizeIanaTimeZone(parsed.data.timeZone),
+      examId: extracted.examId,
+      limit: extracted.limit,
+      expectedUserId: extracted.expectedUserId,
+      timeZone: extracted.timeZone,
     })
     return NextResponse.json(
       { ...queue, userId: guard.user.userId },
@@ -178,10 +113,73 @@ export async function POST(request: Request) {
         { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
       )
     }
-    logUnexpectedRecallQueueError('POST', err)
+    logUnexpectedRecallQueueError(method, err)
     return NextResponse.json(
       { error: 'Unable to load recall queue right now.' },
       { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
     )
   }
+}
+
+export async function GET(request: Request) {
+  return handleRecallQueueRequest(request, 'GET', async () => {
+    const { searchParams } = new URL(request.url)
+    const examId = searchParams.get('examId')?.trim() || undefined
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10)
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 20
+    const timeZone = normalizeIanaTimeZone(searchParams.get('timeZone'))
+
+    let expectedUserId: string | undefined
+    if (searchParams.has('expectedUserId')) {
+      const parsedExpected = stableIdSchema.safeParse(searchParams.get('expectedUserId'))
+      if (!parsedExpected.success) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: 'Invalid expectedUserId' },
+            { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+          ),
+        }
+      }
+      expectedUserId = parsedExpected.data
+    }
+
+    return { ok: true, examId, limit, expectedUserId, timeZone }
+  })
+}
+
+export async function POST(request: Request) {
+  return handleRecallQueueRequest(request, 'POST', async () => {
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'Invalid JSON request body.' },
+          { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+        ),
+      }
+    }
+
+    const parsed = recallQueuePostSchema.safeParse(body)
+    if (!parsed.success) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'Invalid recall queue request parameters.' },
+          { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+        ),
+      }
+    }
+
+    return {
+      ok: true,
+      examId: parsed.data.examId || undefined,
+      limit: parsed.data.limit ?? 20,
+      expectedUserId: parsed.data.expectedUserId,
+      timeZone: normalizeIanaTimeZone(parsed.data.timeZone),
+    }
+  })
 }

@@ -6,19 +6,11 @@ import {
   getClientIp,
   checkApiRateLimitAsync,
 } from '../../../../../lib/study/auth/security'
-import {
-  createNotionStudyRepositories,
-  ConcurrencyConflictError,
-} from '../../../../../lib/study/repositories'
-import {
-  DistributedLockLostError,
-  DistributedLockUnavailableError,
-} from '../../../../../lib/study/concurrency/distributed-lock'
+import { createNotionStudyRepositories } from '../../../../../lib/study/repositories'
 import { stableIdSchema, studyRatingSchema } from '../../../../../lib/study/schemas'
 import {
+  classifyRecallReviewError,
   submitRecallReview,
-  EventIdConflictError,
-  RecallServiceError,
 } from '../../../../../lib/study/services/recall-service'
 
 export const dynamic = 'force-dynamic'
@@ -70,8 +62,17 @@ export async function POST(request: Request) {
     )
   }
 
+  let repos
   try {
-    const repos = createNotionStudyRepositories()
+    repos = createNotionStudyRepositories()
+  } catch {
+    return NextResponse.json(
+      { error: 'Unable to save review right now.', code: 'PERSISTENCE_FAILED' },
+      { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
+    )
+  }
+
+  try {
     const result = await submitRecallReview(
       {
         userId: guard.user.userId,
@@ -88,53 +89,28 @@ export async function POST(request: Request) {
       { status: 200, headers: NO_STORE_PRIVATE_HEADERS }
     )
   } catch (err) {
-    if (err instanceof RecallServiceError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: err.status, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    if (err instanceof ConcurrencyConflictError) {
-      return NextResponse.json(
-        {
-          error: 'This card was updated on another device or tab. Please refresh the queue.',
-          code: err.code,
-          expectedRevision: err.expectedRevision,
-          actualRevision: err.actualRevision,
-        },
-        { status: 409, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    if (err instanceof DistributedLockLostError) {
-      return NextResponse.json(
-        {
-          error: 'Review lock expired before completion. Please retry.',
-          code: err.code,
-        },
-        { status: 409, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    if (err instanceof EventIdConflictError) {
-      return NextResponse.json(
-        {
-          error: 'Review event ID conflicts with a previous submission.',
-          code: err.code,
-        },
-        { status: 409, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
-    if (err instanceof DistributedLockUnavailableError) {
-      return NextResponse.json(
-        {
-          error: 'Review synchronization is temporarily unavailable. Please retry.',
-          code: err.code,
-        },
-        { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
-      )
-    }
+    const classified = await classifyRecallReviewError(
+      {
+        eventId: parsed.data.eventId,
+        questionId: parsed.data.questionId,
+        rating: parsed.data.rating,
+      },
+      guard.user.userId,
+      err,
+      repos
+    )
     return NextResponse.json(
-      { error: 'Unable to save review right now.' },
-      { status: 503, headers: NO_STORE_PRIVATE_HEADERS }
+      {
+        error: classified.error,
+        code: classified.code,
+        ...(classified.expectedRevision !== undefined
+          ? { expectedRevision: classified.expectedRevision }
+          : {}),
+        ...(classified.actualRevision !== undefined
+          ? { actualRevision: classified.actualRevision }
+          : {}),
+      },
+      { status: classified.status, headers: NO_STORE_PRIVATE_HEADERS }
     )
   }
 }

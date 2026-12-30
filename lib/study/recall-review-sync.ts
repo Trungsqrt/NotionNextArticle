@@ -37,7 +37,7 @@ import {
   safeWriteJson,
   type StorageLike,
 } from './local-progress/storage'
-import { parseRetryAfterHeaderMs } from './bookmark-sync'
+import { parseRetryAfterHeaderMs, sleepWithAbort } from './sync-utils'
 
 export const DEFAULT_RECALL_REVIEW_DEBOUNCE_MS = 250
 export const DEFAULT_RECALL_REVIEW_MAX_COALESCE_WAIT_MS = 1000
@@ -372,7 +372,7 @@ export function removePendingRecallReviewEvents(
 export function migrateLegacyPendingRecallReviews(
   userId: string,
   storage: StorageLike | null = getDefaultStorage(),
-  maxQueueSize: number = MAX_PENDING_RECALL_REVIEWS
+  _maxQueueSize: number = MAX_PENDING_RECALL_REVIEWS
 ): { migrated: number; failed: boolean; retainedLegacyEvents: PendingRecallReviewEvent[] } {
   const cleanUser = normalizeId(userId)
   if (!cleanUser || !storage) {
@@ -394,11 +394,11 @@ export function migrateLegacyPendingRecallReviews(
     return { migrated: 0, failed: false, retainedLegacyEvents: [] }
   }
 
-  const cap = Math.max(1, Math.min(MAX_PENDING_RECALL_REVIEWS, Math.floor(maxQueueSize)))
+  // Collect ALL valid unique legacy events without truncating before verification so
+  // oversized legacy envelopes never lose valid pending reviews when cleaned up.
   const validLegacyEvents: PendingRecallReviewEvent[] = []
   const seenIds = new Set<string>()
   for (const rawEntry of record.events) {
-    if (validLegacyEvents.length >= cap) break
     const valid = validatePendingEvent(rawEntry)
     if (!valid || seenIds.has(valid.eventId)) continue
     seenIds.add(valid.eventId)
@@ -450,7 +450,7 @@ export function readPendingRecallReviews(
   const cap = Math.max(1, Math.min(MAX_PENDING_RECALL_REVIEWS, Math.floor(maxQueueSize)))
 
   // Migrate legacy V1 envelope safely before scanning event-scoped keys
-  const migration = migrateLegacyPendingRecallReviews(cleanUser, storage, cap)
+  const migration = migrateLegacyPendingRecallReviews(cleanUser, storage)
 
   const eventsById = new Map<string, PendingRecallReviewEvent>()
   const prefix = getPendingRecallReviewEventPrefix(cleanUser)
@@ -640,22 +640,6 @@ export function filterPendingReviewedRecallQueue(
   }
 }
 
-function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  if (signal?.aborted) return Promise.reject(new Error('Aborted'))
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(new Error('Aborted'))
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 function validateBatchApiPayload(
   raw: unknown,
   expectedUserId: string,
@@ -788,7 +772,7 @@ export function createRecallReviewSyncController(
     maxRetries = 2,
     retryBaseDelayMs = 750,
     maxRetryAfterMs = 30_000,
-    sleepFn = defaultSleep,
+    sleepFn = sleepWithAbort,
   } = options
 
   const cleanUserId = normalizeId(userId)
@@ -966,9 +950,17 @@ export function createRecallReviewSyncController(
     return getSnapshot()
   }
 
-  async function removeConfirmedFromStorageSafely(
+  /**
+   * Single source of truth for persisting confirmed batch acknowledgements:
+   * acquires the outbox lock, removes ONLY confirmed event keys, persists
+   * monotonic chained revisions for the next unresolved events, optionally
+   * refreshes this controller's in-memory snapshot (only when active), and
+   * notifies other tabs.
+   */
+  async function persistConfirmedBatchToStorage(
     confirmedIds: ReadonlySet<string>,
-    confirmedRevisionByQuestion: ReadonlyMap<string, number>
+    confirmedRevisionByQuestion: ReadonlyMap<string, number>,
+    options: { refreshInMemory: boolean }
   ): Promise<void> {
     if (confirmedIds.size === 0) return
     await withRecallOutboxStorageLock(() => {
@@ -980,30 +972,38 @@ export function createRecallReviewSyncController(
         store,
         maxQueueSize
       )
+      if (options.refreshInMemory && !destroyed) {
+        pendingEvents = readStorageEvents()
+      }
     })
     notifyOtherTabs()
   }
 
-  async function applyConfirmedIds(
+  /**
+   * Lifecycle-aware acknowledgement router shared by normal batch flushes and
+   * best-effort flushes: active controllers refresh in-memory state; destroyed
+   * controllers delegate to the active owner or safely update storage without
+   * mutating or emitting through the destroyed instance.
+   */
+  async function reconcileConfirmedBatch(
     confirmedIds: ReadonlySet<string>,
     confirmedRevisionByQuestion: ReadonlyMap<string, number>
   ): Promise<void> {
     if (confirmedIds.size === 0) return
-    await withRecallOutboxStorageLock(() => {
-      const store = resolveStorage()
-      // Remove ONLY the exact storage keys for confirmed eventIds — never rewrite other events
-      removePendingRecallReviewEvents(cleanUserId, confirmedIds, store)
-      // Persist chained expectedRevision monotonically onto the immediate next unresolved event per question
-      persistChainedRevisionsForNextEvents(
-        cleanUserId,
-        confirmedRevisionByQuestion,
-        store,
-        maxQueueSize
-      )
-      // Refresh in-memory snapshot from persisted storage so concurrent tabs' events stay intact
-      pendingEvents = readStorageEvents()
-    })
-    notifyOtherTabs()
+    if (!destroyed) {
+      await persistConfirmedBatchToStorage(confirmedIds, confirmedRevisionByQuestion, {
+        refreshInMemory: true,
+      })
+      return
+    }
+    const currentOwner = activeRecallControllersByUser.get(cleanUserId)
+    if (currentOwner && currentOwner.controllerId !== controllerId) {
+      currentOwner.reconcileExternalBatchOutcome(confirmedIds, confirmedRevisionByQuestion)
+    } else {
+      await persistConfirmedBatchToStorage(confirmedIds, confirmedRevisionByQuestion, {
+        refreshInMemory: false,
+      })
+    }
   }
 
   async function rebaseStaleEventsMonotonically(
@@ -1293,22 +1293,7 @@ export function createRecallReviewSyncController(
 
         // Reconcile confirmed IDs and persist chained revisions under outbox lock
         if (confirmedInAttempt.size > 0) {
-          if (!destroyed) {
-            await applyConfirmedIds(confirmedInAttempt, confirmedRevisionByQuestion)
-          } else {
-            const currentOwner = activeRecallControllersByUser.get(cleanUserId)
-            if (currentOwner && currentOwner.controllerId !== controllerId) {
-              currentOwner.reconcileExternalBatchOutcome(
-                confirmedInAttempt,
-                confirmedRevisionByQuestion
-              )
-            } else {
-              await removeConfirmedFromStorageSafely(
-                confirmedInAttempt,
-                confirmedRevisionByQuestion
-              )
-            }
-          }
+          await reconcileConfirmedBatch(confirmedInAttempt, confirmedRevisionByQuestion)
         }
 
         if (failedInAttempt.length === 0) {
@@ -1741,22 +1726,7 @@ export function createRecallReviewSyncController(
             }
           }
           if (confirmedIds.size > 0) {
-            if (!destroyed) {
-              await applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
-            } else {
-              const currentOwner = activeRecallControllersByUser.get(cleanUserId)
-              if (currentOwner && currentOwner.controllerId !== controllerId) {
-                currentOwner.reconcileExternalBatchOutcome(
-                  confirmedIds,
-                  confirmedRevisionByQuestion
-                )
-              } else {
-                await removeConfirmedFromStorageSafely(
-                  confirmedIds,
-                  confirmedRevisionByQuestion
-                )
-              }
-            }
+            await reconcileConfirmedBatch(confirmedIds, confirmedRevisionByQuestion)
           }
         }
       } finally {
@@ -1820,7 +1790,9 @@ export function createRecallReviewSyncController(
       if (!isActiveOwner()) return
       void (async () => {
         if (confirmedIds.size > 0) {
-          await applyConfirmedIds(confirmedIds, confirmedRevisionByQuestion)
+          await persistConfirmedBatchToStorage(confirmedIds, confirmedRevisionByQuestion, {
+            refreshInMemory: true,
+          })
         }
         if (!isActiveOwner()) return
         if (mismatchMessage) {
@@ -1981,5 +1953,208 @@ export function createRecallCardRateGuard(
       locked = false
       return cardViewId
     },
+  }
+}
+
+export type FallbackRecallReviewOutcome =
+  | { status: 'confirmed'; userId: string }
+  | { status: 'account_mismatch'; message: string }
+  | { status: 'stale_before_append'; code: string; message: string }
+  | { status: 'permanent_error'; code: string; message: string }
+  | { status: 'uncertain_retain_event'; code: string; message: string }
+  | { status: 'aborted' }
+
+const FALLBACK_RETRYABLE_CODES = new Set([
+  'EVENT_PERSISTED_RECONCILIATION_REQUIRED',
+  'CONFLICT_OUTCOME_UNCERTAIN',
+  'CONCURRENCY_CONFLICT',
+  'LOCK_LOST',
+  'LOCK_CONTENTION',
+  'LOCK_UNAVAILABLE',
+  'BOOKMARK_STORAGE_UNAVAILABLE',
+  'PERSISTENCE_FAILED',
+])
+
+/**
+ * Synchronous single-review fallback used only when durable LocalStorage outbox
+ * enqueue fails (unavailable/quota/full).
+ *
+ * Guarantees:
+ * - Reuses the exact same `eventId` across bounded retries when a ReviewEvent
+ *   was already appended (`EVENT_PERSISTED_RECONCILIATION_REQUIRED`) or the
+ *   outcome is uncertain (`CONFLICT_OUTCOME_UNCERTAIN`, `LOCK_LOST`, 5xx, network).
+ * - Never blindly retries pre-append stale revisions (`REVISION_STALE_BEFORE_APPEND`)
+ *   or permanent conflicts (`EVENT_ID_CONFLICT`).
+ * - Returns `uncertain_retain_event` when retries exhaust so the caller retains the
+ *   original `eventId` instead of reloading the queue and discarding event identity.
+ */
+export async function submitFallbackRecallReviewWithRecovery(params: {
+  questionId: string
+  rating: StudyRating
+  eventId: string
+  expectedRevision: number
+  expectedUserId: string
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  maxRetries?: number
+  retryBaseDelayMs?: number
+  maxRetryAfterMs?: number
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>
+}): Promise<FallbackRecallReviewOutcome> {
+  const {
+    questionId,
+    rating,
+    eventId,
+    expectedRevision,
+    expectedUserId,
+    signal,
+    fetchImpl = (...args: Parameters<typeof fetch>) => fetch(...args),
+    maxRetries = 2,
+    retryBaseDelayMs = 400,
+    maxRetryAfterMs = 15_000,
+    sleepFn = sleepWithAbort,
+  } = params
+
+  let attempt = 0
+
+  while (true) {
+    if (signal?.aborted) {
+      return { status: 'aborted' }
+    }
+
+    let retryable = false
+    let retryDelayMs = retryBaseDelayMs * Math.pow(2, attempt)
+    let lastCode = 'PERSISTENCE_FAILED'
+    let lastMessage = 'Could not save your review. Please try again.'
+
+    try {
+      const res = await fetchImpl('/api/study/recall/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          questionId,
+          rating,
+          eventId,
+          expectedRevision,
+          expectedUserId,
+        }),
+        signal,
+      } as RequestInit)
+
+      if (signal?.aborted) {
+        return { status: 'aborted' }
+      }
+
+      if (res.ok) {
+        const savedBody = (await res.json().catch(() => null)) as { userId?: string } | null
+        if (signal?.aborted) {
+          return { status: 'aborted' }
+        }
+        if (savedBody?.userId !== undefined && savedBody.userId !== expectedUserId) {
+          return {
+            status: 'account_mismatch',
+            message: 'Signed-in account changed in another tab. Reload the page to continue.',
+          }
+        }
+        return { status: 'confirmed', userId: expectedUserId }
+      }
+
+      const errBody = (await res.json().catch(() => null)) as {
+        code?: string
+        error?: string
+      } | null
+      const code = typeof errBody?.code === 'string' ? errBody.code : undefined
+      const serverMessage = typeof errBody?.error === 'string' ? errBody.error : undefined
+
+      if (res.status === 403 && code === 'ACCOUNT_MISMATCH') {
+        return {
+          status: 'account_mismatch',
+          message:
+            serverMessage ||
+            'Signed-in account changed in another tab. Reload the page to continue.',
+        }
+      }
+
+      if (code === 'REVISION_STALE_BEFORE_APPEND' || code === 'QUESTION_NOT_BOOKMARKED') {
+        return {
+          status: 'stale_before_append',
+          code,
+          message:
+            code === 'QUESTION_NOT_BOOKMARKED'
+              ? 'This question was removed from Active Recall on another device or tab. Reloading the latest queue…'
+              : 'This card was updated on another device or tab. Reloading the latest queue…',
+        }
+      }
+
+      if (
+        code === 'EVENT_ID_CONFLICT' ||
+        code === 'QUESTION_NOT_AVAILABLE' ||
+        code === 'EXAM_NOT_AVAILABLE' ||
+        res.status === 400 ||
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 404
+      ) {
+        return {
+          status: 'permanent_error',
+          code: code || `HTTP_${res.status}`,
+          message:
+            serverMessage ||
+            (res.status === 401 || res.status === 403
+              ? 'Session expired — sign in again to save your review.'
+              : 'Could not save your review.'),
+        }
+      }
+
+      const retryAfterMs = parseRetryAfterHeaderMs(
+        res.headers?.get?.('retry-after') ?? null,
+        maxRetryAfterMs
+      )
+      if (retryAfterMs !== null) {
+        retryDelayMs = retryAfterMs
+      }
+
+      if ((code && FALLBACK_RETRYABLE_CODES.has(code)) || TRANSIENT_HTTP_STATUSES.has(res.status)) {
+        retryable = true
+        lastCode = code || `HTTP_${res.status}`
+        lastMessage =
+          code === 'EVENT_PERSISTED_RECONCILIATION_REQUIRED'
+            ? 'Your review was recorded, but card reconciliation did not finish yet. Click the same rating again to retry safely.'
+            : serverMessage ||
+              'Could not confirm whether your review was saved. Please retry without reloading.'
+      } else {
+        return {
+          status: 'uncertain_retain_event',
+          code: code || `HTTP_${res.status}`,
+          message:
+            serverMessage ||
+            'Could not confirm whether your review was saved. Please retry.',
+        }
+      }
+    } catch {
+      if (signal?.aborted) {
+        return { status: 'aborted' }
+      }
+      retryable = true
+      lastCode = 'NETWORK_ERROR'
+      lastMessage =
+        'Connection interrupted before your review was confirmed. Please retry to reconcile safely.'
+    }
+
+    if (!retryable || attempt >= maxRetries) {
+      return {
+        status: 'uncertain_retain_event',
+        code: lastCode,
+        message: lastMessage,
+      }
+    }
+
+    attempt += 1
+    try {
+      await sleepFn(retryDelayMs, signal)
+    } catch {
+      return { status: 'aborted' }
+    }
   }
 }

@@ -26,6 +26,9 @@ import {
   type PendingBookmarkOp,
   type StorageLike,
 } from './local-progress'
+import { parseRetryAfterHeaderMs, sleepWithAbort } from './sync-utils'
+
+export { parseRetryAfterHeaderMs }
 
 export type BookmarkSyncStatus = 'idle' | 'saving' | 'saved' | 'not_synced'
 
@@ -131,47 +134,6 @@ export function questionIdsToBookmarkMap(ids: readonly string[]): Record<string,
   return map
 }
 
-export function parseRetryAfterHeaderMs(
-  headerValue: string | null,
-  maxRetryAfterMs: number = 30_000,
-  nowMs: number = Date.now()
-): number | null {
-  if (!headerValue) return null
-  const trimmed = headerValue.trim()
-  if (!trimmed) return null
-
-  const numericSeconds = Number.parseFloat(trimmed)
-  if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
-    return Math.min(Math.ceil(numericSeconds * 1000), maxRetryAfterMs)
-  }
-
-  const parsedDateMs = Date.parse(trimmed)
-  if (!Number.isNaN(parsedDateMs)) {
-    const deltaMs = parsedDateMs - nowMs
-    if (deltaMs > 0) {
-      return Math.min(deltaMs, maxRetryAfterMs)
-    }
-  }
-
-  return null
-}
-
-function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  if (signal?.aborted) return Promise.reject(new Error('Aborted'))
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(new Error('Aborted'))
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 function validateBookmarkApiPayload(
   raw: unknown,
   expectedExamId: string,
@@ -253,7 +215,7 @@ export function createBookmarkSyncController(
     maxRetries = 2,
     retryBaseDelayMs = 750,
     maxRetryAfterMs = 30_000,
-    sleepFn = defaultSleep,
+    sleepFn = sleepWithAbort,
   } = options
 
   const controllerId = ++globalControllerSeq
