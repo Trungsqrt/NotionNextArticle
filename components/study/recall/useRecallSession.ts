@@ -3,7 +3,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { StudyRating } from '../../../lib/study/types'
 import type {
+  RecallQueueBucket,
   RecallQueueItem,
+  RecallQueueMode,
   RecallQueueResponse,
   RecallUpcomingReviews,
   RevealedRecallAnswer,
@@ -49,10 +51,12 @@ export interface UseRecallSessionParams {
 
 export interface RecallSessionState {
   // Queue & session progress
+  queueMode: RecallQueueMode
   queue: RecallQueueItem[]
   counts: RecallCounts
   upcomingReviews: RecallUpcomingReviews
   upcomingTotal: number
+  earlyRemainingCount: number
   currentIdx: number
   currentItem: RecallQueueItem | null
   completedCount: number
@@ -73,6 +77,8 @@ export interface RecallSessionState {
 
   // Actions
   loadQueue: () => Promise<void>
+  startEarlyReview: () => void
+  returnToNormalQueue: () => void
   toggleChoices: () => void
   handleReveal: () => Promise<void>
   handleRate: (rating: StudyRating) => Promise<void>
@@ -90,6 +96,7 @@ export function useRecallSession({
   userId,
   examIdFilter,
 }: UseRecallSessionParams): RecallSessionState {
+  const [queueMode, setQueueMode] = useState<RecallQueueMode>('normal')
   const [queue, setQueue] = useState<RecallQueueItem[]>([])
   const [counts, setCounts] = useState<RecallCounts>({
     due: 0,
@@ -98,6 +105,7 @@ export function useRecallSession({
   })
   const [upcomingReviews, setUpcomingReviews] =
     useState<RecallUpcomingReviews>(EMPTY_UPCOMING)
+  const [earlyRemainingCount, setEarlyRemainingCount] = useState(0)
   const [currentIdx, setCurrentIdx] = useState(0)
   const [completedCount, setCompletedCount] = useState(0)
 
@@ -117,6 +125,10 @@ export function useRecallSession({
   )
   const [, setPendingFallbackVersion] = useState(0)
   const currentQuestionIdRef = useRef<string | null>(null)
+  const queueModeRef = useRef<RecallQueueMode>('normal')
+  // Session-scoped exclusion set preventing early-reviewed cards from reappearing
+  // within the same early-review session on refresh or subsequent batch loads.
+  const earlyCompletedQuestionIdsRef = useRef<Set<string>>(new Set())
   const hasLoadedOnceRef = useRef(false)
   const activeUserIdRef = useRef<string>(userId)
   const accountMismatchRef = useRef(false)
@@ -155,12 +167,16 @@ export function useRecallSession({
     revealLockRef.current = false
     hasLoadedOnceRef.current = false
     currentQuestionIdRef.current = null
+    queueModeRef.current = 'normal'
+    earlyCompletedQuestionIdsRef.current = new Set()
     setCardViewId(cardRateGuardRef.current.resetForNewCardView(null))
     setLoadingReveal(false)
     setSubmittingRating(null)
+    setQueueMode('normal')
     setQueue([])
     setCounts({ due: 0, newCards: 0, bookmarked: 0 })
     setUpcomingReviews(EMPTY_UPCOMING)
+    setEarlyRemainingCount(0)
     setCurrentIdx(0)
     setShowChoices(false)
     setRevealed(null)
@@ -205,6 +221,8 @@ export function useRecallSession({
       setPendingFallbackVersion((v) => v + 1)
       hasLoadedOnceRef.current = false
       currentQuestionIdRef.current = null
+      queueModeRef.current = 'normal'
+      earlyCompletedQuestionIdsRef.current = new Set()
       queueAbortRef.current?.abort()
       revealAbortRef.current?.abort()
       syncFallbackAbortRef.current?.abort()
@@ -213,7 +231,9 @@ export function useRecallSession({
       syncFallbackSeqRef.current += 1
       revealLockRef.current = false
       setCardViewId(cardRateGuardRef.current.resetForNewCardView(null))
+      setQueueMode('normal')
       setQueue([])
+      setEarlyRemainingCount(0)
       setShowChoices(false)
       setRevealed(null)
       setError('')
@@ -262,7 +282,7 @@ export function useRecallSession({
   }, [userId, getOrCreateReviewSync])
 
   const loadQueueInternal = useCallback(
-    async (options?: { skipPreFlush?: boolean }) => {
+    async (options?: { skipPreFlush?: boolean; modeOverride?: RecallQueueMode }) => {
       if (accountMismatchRef.current) {
         // Avoid automatic retry loops with a stale userId prop; reload only on explicit user retry
         if (typeof window !== 'undefined') {
@@ -283,6 +303,7 @@ export function useRecallSession({
       const seq = ++queueSeqRef.current
       const requestUserId = userId
       const scopeFilter = examIdFilter || undefined
+      const activeMode: RecallQueueMode = options?.modeOverride ?? queueModeRef.current
       const reviewSync = getOrCreateReviewSync(requestUserId)
 
       // Discover & recover any persisted pending bookmark operations independently of the queue batch
@@ -308,8 +329,10 @@ export function useRecallSession({
       const requestSeq = beginQueueRequest()
       const excludedBeforeFetch = getExcludedEntriesForRequest(requestSeq, scopeFilter)
       const pendingReviewIdsBeforeFetch = reviewSync.getPendingQuestionIds()
+      const earlyExcludedCount =
+        activeMode === 'early' ? earlyCompletedQuestionIdsRef.current.size : 0
       const fetchLimit = computeRecallQueueFetchLimit(
-        excludedBeforeFetch.length + pendingReviewIdsBeforeFetch.size
+        excludedBeforeFetch.length + pendingReviewIdsBeforeFetch.size + earlyExcludedCount
       )
 
       try {
@@ -318,6 +341,7 @@ export function useRecallSession({
           expectedUserId: requestUserId,
           timeZone: getBrowserTimeZone(),
         })
+        if (activeMode === 'early') params.set('mode', 'early')
         if (examIdFilter) params.set('examId', examIdFilter)
         const res = await fetch(`/api/study/recall/queue?${params.toString()}`, {
           method: 'GET',
@@ -357,11 +381,15 @@ export function useRecallSession({
         const withoutRemoved = filterPendingRemovedRecallQueue(rawData, mergedExcluded, {
           examIdFilter: scopeFilter,
         })
-        // Never reintroduce questions whose review events are still pending locally
-        const data = filterPendingReviewedRecallQueue(
-          withoutRemoved,
-          reviewSync.getPendingQuestionIds()
-        )
+        // Never reintroduce questions whose review events are still pending locally,
+        // or (in early-review mode) cards already completed in the current session.
+        const excludedReviewedIds = new Set<string>(reviewSync.getPendingQuestionIds())
+        if (activeMode === 'early') {
+          for (const qId of earlyCompletedQuestionIdsRef.current) {
+            excludedReviewedIds.add(qId)
+          }
+        }
+        const data = filterPendingReviewedRecallQueue(withoutRemoved, excludedReviewedIds)
 
         hasLoadedOnceRef.current = true
         // Preserve any unresolved uncertain fallback review identities across queue reloads
@@ -375,6 +403,7 @@ export function useRecallSession({
           bookmarked: data.bookmarkedCount,
         })
         setUpcomingReviews(data.upcomingReviews || EMPTY_UPCOMING)
+        setEarlyRemainingCount(activeMode === 'early' ? data.totalAvailable : 0)
         setCurrentIdx(0)
         setShowChoices(false)
         setRevealed(null)
@@ -425,6 +454,11 @@ export function useRecallSession({
   useEffect(() => {
     let cancelled = false
     hasLoadedOnceRef.current = false
+    queueModeRef.current = 'normal'
+    earlyCompletedQuestionIdsRef.current = new Set()
+    setQueueMode('normal')
+    setCompletedCount(0)
+    setEarlyRemainingCount(0)
     const reviewSync = getOrCreateReviewSync(userId)
 
     void (async () => {
@@ -433,7 +467,7 @@ export function useRecallSession({
       if (cancelled || activeUserIdRef.current !== userId || accountMismatchRef.current) {
         return
       }
-      await loadQueueInternal({ skipPreFlush: true })
+      await loadQueueInternal({ skipPreFlush: true, modeOverride: 'normal' })
     })()
 
     return () => {
@@ -464,7 +498,8 @@ export function useRecallSession({
    */
   const advanceAfterAcceptedReview = useCallback(
     (params: {
-      bucket: 'due' | 'new'
+      questionId: string
+      bucket: RecallQueueBucket
       nextIdx: number
       nextQuestionId: string | null
     }) => {
@@ -473,6 +508,12 @@ export function useRecallSession({
       revealSeqRef.current += 1
       revealLockRef.current = false
       setLoadingReveal(false)
+
+      // Track completed cards in early-review mode so they cannot reappear within this session
+      if (queueModeRef.current === 'early' || params.bucket === 'upcoming') {
+        earlyCompletedQuestionIdsRef.current.add(params.questionId)
+        setEarlyRemainingCount((prev) => Math.max(0, prev - 1))
+      }
 
       const nextViewId = cardRateGuardRef.current.commitOptimisticAdvance(params.nextQuestionId)
       currentQuestionIdRef.current = params.nextQuestionId
@@ -644,7 +685,7 @@ export function useRecallSession({
           pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
           setPendingFallbackVersion((v) => v + 1)
         }
-        advanceAfterAcceptedReview({ bucket, nextIdx, nextQuestionId })
+        advanceAfterAcceptedReview({ questionId, bucket, nextIdx, nextQuestionId })
 
         // When reaching the end of the current batch, flush pending reviews BEFORE reloading
         // the queue so reviewed cards are never reintroduced as unreviewed.
@@ -769,7 +810,7 @@ export function useRecallSession({
         // Confirmed persisted & reconciled on server
         pendingFallbackStoreRef.current.resolve(requestUserId, questionId)
         setPendingFallbackVersion((v) => v + 1)
-        advanceAfterAcceptedReview({ bucket, nextIdx, nextQuestionId })
+        advanceAfterAcceptedReview({ questionId, bucket, nextIdx, nextQuestionId })
 
         if (reachedEnd) {
           setSubmittingRating(null)
@@ -842,7 +883,19 @@ export function useRecallSession({
     const { examId, questionId } = result.removedItem.prompt
     enqueueRemoval(examId, questionId, result.removedItem.bucket)
 
-    if (result.shouldRefreshMoreCards) {
+    const nextEarlyRemaining =
+      queueModeRef.current === 'early'
+        ? Math.max(0, earlyRemainingCount - 1)
+        : earlyRemainingCount
+    if (queueModeRef.current === 'early') {
+      setEarlyRemainingCount(nextEarlyRemaining)
+    }
+
+    const shouldLoadMore =
+      queueModeRef.current === 'early'
+        ? result.reachedEndOfBatch && nextEarlyRemaining > 0
+        : result.shouldRefreshMoreCards
+    if (shouldLoadMore) {
       void loadQueueInternal()
     }
   }, [
@@ -853,9 +906,50 @@ export function useRecallSession({
     queue,
     currentIdx,
     counts,
+    earlyRemainingCount,
     enqueueRemoval,
     loadQueueInternal,
   ])
+
+  const switchQueueMode = useCallback(
+    (nextMode: RecallQueueMode) => {
+      if (
+        accountMismatchRef.current ||
+        submittingRating ||
+        cardRateGuardRef.current.getState().locked ||
+        queueStatus === 'refreshing' ||
+        queueModeRef.current === nextMode
+      ) {
+        return
+      }
+
+      if (
+        currentItem &&
+        pendingFallbackStoreRef.current.hasForCard(userId, currentItem.prompt.questionId)
+      ) {
+        setError(
+          'This card has an unconfirmed review. Please retry saving it before switching review modes.'
+        )
+        return
+      }
+
+      earlyCompletedQuestionIdsRef.current = new Set()
+      queueModeRef.current = nextMode
+      setQueueMode(nextMode)
+      setCompletedCount(0)
+      setEarlyRemainingCount(0)
+      void loadQueueInternal({ modeOverride: nextMode })
+    },
+    [userId, currentItem, submittingRating, queueStatus, loadQueueInternal]
+  )
+
+  const startEarlyReview = useCallback(() => {
+    switchQueueMode('early')
+  }, [switchQueueMode])
+
+  const returnToNormalQueue = useCallback(() => {
+    switchQueueMode('normal')
+  }, [switchQueueMode])
 
   const toggleChoices = useCallback(() => {
     setShowChoices((v) => !v)
@@ -882,10 +976,12 @@ export function useRecallSession({
   )
 
   return {
+    queueMode,
     queue,
     counts,
     upcomingReviews,
     upcomingTotal,
+    earlyRemainingCount,
     currentIdx,
     currentItem,
     completedCount,
@@ -900,6 +996,8 @@ export function useRecallSession({
     error,
     bookmarkSyncSummary,
     loadQueue,
+    startEarlyReview,
+    returnToNormalQueue,
     toggleChoices,
     handleReveal,
     handleRate,

@@ -12,13 +12,17 @@ import { normalizeIanaTimeZone } from '../../../../../lib/study/timezone'
 import {
   RecallServiceError,
   getRecallQueue,
+  type RecallQueueMode,
 } from '../../../../../lib/study/services/recall-service'
 
 export const dynamic = 'force-dynamic'
 
+const recallQueueModeSchema = z.enum(['normal', 'early'])
+
 const recallQueuePostSchema = z.object({
   examId: z.string().trim().max(128).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  mode: recallQueueModeSchema.optional(),
   expectedUserId: stableIdSchema.optional(),
   timeZone: z.string().trim().max(100).optional(),
 })
@@ -54,6 +58,7 @@ async function handleRecallQueueRequest(
         ok: true
         examId?: string
         limit: number
+        mode: RecallQueueMode
         expectedUserId?: string
         timeZone: string
       }
@@ -99,6 +104,7 @@ async function handleRecallQueueRequest(
     const queue = await getRecallQueue(guard.user.userId, repos, {
       examId: extracted.examId,
       limit: extracted.limit,
+      mode: extracted.mode,
       expectedUserId: extracted.expectedUserId,
       timeZone: extracted.timeZone,
     })
@@ -129,6 +135,21 @@ export async function GET(request: Request) {
     const limit = Number.isFinite(rawLimit) ? rawLimit : 20
     const timeZone = normalizeIanaTimeZone(searchParams.get('timeZone'))
 
+    let mode: RecallQueueMode = 'normal'
+    if (searchParams.has('mode')) {
+      const parsedMode = recallQueueModeSchema.safeParse(searchParams.get('mode')?.trim())
+      if (!parsedMode.success) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: 'Invalid recall queue mode' },
+            { status: 400, headers: NO_STORE_PRIVATE_HEADERS }
+          ),
+        }
+      }
+      mode = parsedMode.data
+    }
+
     let expectedUserId: string | undefined
     if (searchParams.has('expectedUserId')) {
       const parsedExpected = stableIdSchema.safeParse(searchParams.get('expectedUserId'))
@@ -144,7 +165,7 @@ export async function GET(request: Request) {
       expectedUserId = parsedExpected.data
     }
 
-    return { ok: true, examId, limit, expectedUserId, timeZone }
+    return { ok: true, examId, limit, mode, expectedUserId, timeZone }
   })
 }
 
@@ -178,6 +199,7 @@ export async function POST(request: Request) {
       ok: true,
       examId: parsed.data.examId || undefined,
       limit: parsed.data.limit ?? 20,
+      mode: parsed.data.mode ?? 'normal',
       expectedUserId: parsed.data.expectedUserId,
       timeZone: normalizeIanaTimeZone(parsed.data.timeZone),
     }

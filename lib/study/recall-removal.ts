@@ -7,7 +7,11 @@
  */
 
 import type { BookmarkSyncSnapshot } from './bookmark-sync'
-import type { RecallQueueItem, RecallQueueResponse } from './services/recall-service'
+import type {
+  RecallQueueBucket,
+  RecallQueueItem,
+  RecallQueueResponse,
+} from './services/recall-service'
 
 export const DEFAULT_RECALL_QUEUE_LIMIT = 25
 export const MAX_RECALL_QUEUE_LIMIT = 100
@@ -97,7 +101,7 @@ export interface RecallRemovalEntry {
   examId: string
   questionId: string
   /** Known queue bucket when removed during this Active Recall session */
-  bucket?: 'due' | 'new'
+  bucket?: RecallQueueBucket
   /** True when the removal originated from a visible card in the current session */
   fromCurrentSession?: boolean
 }
@@ -114,7 +118,7 @@ export interface RecallRemovalTracker {
   recordRemoval(
     examId: string,
     questionId: string,
-    options?: { bucket?: 'due' | 'new'; fromCurrentSession?: boolean }
+    options?: { bucket?: RecallQueueBucket; fromCurrentSession?: boolean }
   ): void
   /** Advances confirmation sequence when a bookmark sync snapshot confirms removal */
   reconcileSyncSnapshot(examId: string, snapshot: BookmarkSyncSnapshot): void
@@ -149,7 +153,7 @@ export function createRecallRemovalTracker(): RecallRemovalTracker {
     recordRemoval(
       examId: string,
       questionId: string,
-      options?: { bucket?: 'due' | 'new'; fromCurrentSession?: boolean }
+      options?: { bucket?: RecallQueueBucket; fromCurrentSession?: boolean }
     ): void {
       const cleanExam = examId.trim()
       const cleanQ = questionId.trim()
@@ -274,17 +278,19 @@ export function filterPendingRemovedRecallQueue(
   const keptItems: RecallQueueItem[] = []
   let removedDue = 0
   let removedNew = 0
+  let removedUpcoming = 0
 
   for (const item of response.items) {
     if (excludedByExam.get(item.prompt.examId)?.has(item.prompt.questionId)) {
       if (item.bucket === 'due') removedDue += 1
-      else removedNew += 1
+      else if (item.bucket === 'new') removedNew += 1
+      else removedUpcoming += 1
       continue
     }
     keptItems.push(item)
   }
 
-  const totalRemoved = removedDue + removedNew
+  const totalRemoved = removedDue + removedNew + removedUpcoming
   if (totalRemoved === 0) {
     return response
   }
