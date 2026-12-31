@@ -8,8 +8,9 @@
  */
 
 import type { StudyRepositories } from '../repositories'
-import type { ExamCollection, StudyQuestionPrompt } from '../types'
+import type { ExamCollection, StudyQuestion, StudyQuestionPrompt } from '../types'
 import { toQuestionPrompt } from '../schemas'
+import { listAllUserBookmarks } from './bookmark-service'
 import { gradeQuestionAnswer, type GradedQuestionResult } from './grading'
 
 export type PracticeServiceErrorCode =
@@ -45,6 +46,10 @@ export function verifyExpectedPracticeUser(
 
 export interface PracticeExamPayload {
   exam: ExamCollection
+  questions: StudyQuestionPrompt[]
+}
+
+export interface BookmarkedPracticePayload {
   questions: StudyQuestionPrompt[]
 }
 
@@ -86,6 +91,69 @@ export async function getPracticeExamPayload(
     exam,
     questions: questions.map(toQuestionPrompt),
   }
+}
+
+/**
+ * Loads ONLY published questions currently bookmarked by `userId` for Practice
+ * Bookmarks mode. Preserves stable bookmark ordering across published exams,
+ * deduplicates repeated references, and safely ignores deleted or unpublished
+ * questions/exams. Never mutates FSRS or attempt persistence state.
+ */
+export async function getBookmarkedPracticePayload(
+  userId: string,
+  repos: StudyRepositories
+): Promise<BookmarkedPracticePayload> {
+  const { questionIds, bookmarksByExam } = await listAllUserBookmarks(userId, repos)
+  if (questionIds.length === 0) {
+    return { questions: [] }
+  }
+
+  const bookmarkedExamIds = Object.keys(bookmarksByExam).filter(
+    (examId) => (bookmarksByExam[examId]?.length ?? 0) > 0
+  )
+  if (bookmarkedExamIds.length === 0) {
+    return { questions: [] }
+  }
+
+  const publishedExams = await repos.exams.list({ status: 'published' })
+  const bookmarkedExamSet = new Set(bookmarkedExamIds)
+  const relevantExams = publishedExams.filter((exam) => bookmarkedExamSet.has(exam.examId))
+
+  if (relevantExams.length === 0) {
+    return { questions: [] }
+  }
+
+  const questionLists = await Promise.all(
+    relevantExams.map((exam) =>
+      repos.questions.listByExamId(exam.examId, { status: 'published' })
+    )
+  )
+
+  const seenQuestionIds = new Set<string>()
+  const prompts: StudyQuestionPrompt[] = []
+
+  for (let i = 0; i < relevantExams.length; i += 1) {
+    const exam = relevantExams[i]
+    const examQuestions = questionLists[i] || []
+    const byId = new Map<string, StudyQuestion>()
+    for (const q of examQuestions) {
+      if (q.status === 'published' && q.examId === exam.examId) {
+        byId.set(q.questionId, q)
+      }
+    }
+
+    const orderedIds = bookmarksByExam[exam.examId] || []
+    for (const rawId of orderedIds) {
+      const qId = typeof rawId === 'string' ? rawId.trim() : ''
+      if (!qId || seenQuestionIds.has(qId)) continue
+      const question = byId.get(qId)
+      if (!question) continue
+      seenQuestionIds.add(qId)
+      prompts.push(toQuestionPrompt(question))
+    }
+  }
+
+  return { questions: prompts }
 }
 
 export async function checkPracticeAnswer(

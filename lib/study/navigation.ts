@@ -15,6 +15,7 @@ export const STUDY_NAV_TABS: readonly StudyNavTab[] = [
   { href: '/study', label: 'Dashboard' },
   { href: '/study/flashcards', label: 'Active Recall' },
   { href: '/study/practice', label: 'Practice' },
+  { href: '/study/bookmarks', label: 'Practice Bookmarks' },
   { href: '/study/exams', label: 'Mock Exams' },
 ] as const
 

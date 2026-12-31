@@ -3,7 +3,6 @@
 import type { StudyRating } from '../../../lib/study/types'
 import type {
   RecallQueueItem,
-  RecallQueueMode,
   RevealedRecallAnswer,
 } from '../../../lib/study/services/recall-service'
 import type {
@@ -51,7 +50,6 @@ const RATING_BUTTONS: Array<{
   ]
 
 export interface RecallFlashcardProps {
-  queueMode?: RecallQueueMode
   item: RecallQueueItem
   currentIdx: number
   queueLength: number
@@ -65,8 +63,6 @@ export interface RecallFlashcardProps {
   hasPendingUncertainFallback?: boolean
   error: string
   bookmarkSyncSummary: RecallBookmarkSyncSummary
-  onStartEarlyReview?: () => void
-  onReturnToNormalQueue?: () => void
   onToggleChoices: () => void
   onReveal: () => void
   onRate: (rating: StudyRating) => void
@@ -81,7 +77,6 @@ export interface RecallFlashcardProps {
  * cues, revealed answer/explanation, and FSRS rating buttons with interval previews.
  */
 export function RecallFlashcard({
-  queueMode = 'normal',
   item,
   currentIdx,
   queueLength,
@@ -95,8 +90,6 @@ export function RecallFlashcard({
   hasPendingUncertainFallback = false,
   error,
   bookmarkSyncSummary,
-  onStartEarlyReview,
-  onReturnToNormalQueue,
   onToggleChoices,
   onReveal,
   onRate,
@@ -106,31 +99,14 @@ export function RecallFlashcard({
 }: RecallFlashcardProps) {
   const { prompt } = item
   const correctSet = new Set(revealed?.correctOptionIds || [])
-  const isEarlyMode = queueMode === 'early'
-  const scheduledReadyCount = counts.due + counts.newCards
-  const modeSwitchDisabled =
-    Boolean(submittingRating) || isRefreshing || hasPendingUncertainFallback
-
-  const badgeLabel = isEarlyMode
-    ? `Early Review · ${item.state}`
-    : item.bucket === 'due'
-      ? item.state
-      : 'New Card'
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6 animate-study-feedback">
       {/* ── Progress Header ── */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-[0.8rem] text-ink-500 dark:text-sage-400">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span
-            className={[
-              'px-2.5 py-0.5 rounded-pill text-[0.7rem] font-medium uppercase tracking-wider border',
-              isEarlyMode
-                ? 'bg-rice-paper-200/90 dark:bg-tea-slate-300/80 text-ink-700 dark:text-sage-200 border-earth-beige dark:border-tea-slate-50/60'
-                : 'bg-matcha-100/80 dark:bg-matcha-900/40 text-matcha-700 dark:text-matcha-300 border-matcha-200/70 dark:border-matcha-700/50',
-            ].join(' ')}
-          >
-            {badgeLabel}
+        <div className="flex items-center gap-2.5">
+          <span className="px-2.5 py-0.5 rounded-pill text-[0.7rem] font-medium uppercase tracking-wider bg-matcha-100/80 dark:bg-matcha-900/40 text-matcha-700 dark:text-matcha-300 border border-matcha-200/70 dark:border-matcha-700/50">
+            {item.bucket === 'due' ? item.state : 'New Card'}
           </span>
           <span>{prompt.topic}</span>
           {isRefreshing && (
@@ -144,34 +120,10 @@ export function RecallFlashcard({
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-xs tabular-nums">
-            Card {currentIdx + 1}/{queueLength} · Due: {counts.due} · New: {counts.newCards}
-            {upcomingTotal > 0 ? ` · Upcoming: ${upcomingTotal}` : ''}
-          </span>
-          {!isEarlyMode && upcomingTotal > 0 && onStartEarlyReview && (
-            <button
-              type="button"
-              disabled={modeSwitchDisabled}
-              onClick={onStartEarlyReview}
-              className="px-2.5 py-1 rounded-zen border border-rice-paper-400/80 dark:border-tea-slate-50/60 text-xs font-medium text-ink-600 dark:text-sage-300 hover:border-matcha-500/70 hover:text-matcha-700 dark:hover:text-matcha-300 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-45"
-            >
-              Review Upcoming Cards ({upcomingTotal})
-            </button>
-          )}
-          {isEarlyMode && onReturnToNormalQueue && (
-            <button
-              type="button"
-              disabled={modeSwitchDisabled}
-              onClick={onReturnToNormalQueue}
-              className="px-2.5 py-1 rounded-zen border border-matcha-400/70 dark:border-matcha-600/60 text-xs font-medium text-matcha-700 dark:text-matcha-300 hover:bg-matcha-50/70 dark:hover:bg-matcha-900/30 transition-colors duration-150 motion-reduce:transition-none disabled:opacity-45"
-            >
-              {scheduledReadyCount > 0
-                ? `Back to Scheduled Queue (${scheduledReadyCount})`
-                : 'Back to Scheduled Queue'}
-            </button>
-          )}
-        </div>
+        <span className="font-mono text-xs tabular-nums">
+          Card {currentIdx + 1}/{queueLength} · Due: {counts.due} · New: {counts.newCards}
+          {upcomingTotal > 0 ? ` · Upcoming: ${upcomingTotal}` : ''}
+        </span>
       </div>
 
       <RecallBookmarkSyncBanner

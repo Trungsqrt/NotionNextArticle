@@ -1,9 +1,6 @@
 'use client'
 
-import type {
-  RecallQueueMode,
-  RecallUpcomingReviews,
-} from '../../../lib/study/services/recall-service'
+import type { RecallUpcomingReviews } from '../../../lib/study/services/recall-service'
 import type {
   RecallBookmarkSyncSummary,
   RecallCounts,
@@ -228,71 +225,40 @@ export function RecallEmptyNoBookmarks({
 }
 
 export function RecallEmptyCaughtUp({
-  queueMode = 'normal',
   counts,
   completedCount,
   upcomingReviews,
-  earlyRemainingCount = 0,
   error,
   isRefreshing,
   practiceHref,
   bookmarkSyncSummary,
   onRetryBookmarkSync,
   onRefreshQueue,
-  onStartEarlyReview,
-  onReturnToNormalQueue,
 }: {
-  queueMode?: RecallQueueMode
   counts: RecallCounts
   completedCount: number
   upcomingReviews: RecallUpcomingReviews
-  earlyRemainingCount?: number
   error: string
   isRefreshing: boolean
   practiceHref: string
   bookmarkSyncSummary: RecallBookmarkSyncSummary
   onRetryBookmarkSync: () => void
   onRefreshQueue: () => void
-  onStartEarlyReview?: () => void
-  onReturnToNormalQueue?: () => void
 }) {
-  const isEarlyMode = queueMode === 'early'
   const remainingDueOrNew = counts.due + counts.newCards
-  const totalUpcoming =
-    upcomingReviews.laterToday +
-    upcomingReviews.tomorrow +
-    upcomingReviews.next3Days +
-    upcomingReviews.next7Days +
-    upcomingReviews.later
-  const hasRemainingOutsideBatch = isEarlyMode
-    ? earlyRemainingCount > 0
-    : remainingDueOrNew > 0
+  const hasRemainingOutsideBatch = remainingDueOrNew > 0
 
-  const heading = isEarlyMode
-    ? hasRemainingOutsideBatch
-      ? 'More Upcoming Cards Remaining'
-      : completedCount > 0
-        ? 'Early Review Complete'
-        : 'No Upcoming Cards Available'
-    : hasRemainingOutsideBatch
-      ? 'More Cards Remaining'
-      : completedCount > 0
-        ? 'Session Complete'
-        : 'All Caught Up'
+  const heading = hasRemainingOutsideBatch
+    ? 'More Cards Remaining'
+    : completedCount > 0
+      ? 'Session Complete'
+      : 'All Caught Up'
 
-  const description = isEarlyMode
-    ? hasRemainingOutsideBatch
-      ? `${earlyRemainingCount} additional upcoming bookmarked card${earlyRemainingCount === 1 ? ' is' : 's are'} available outside this batch.`
-      : completedCount > 0
-        ? `You reviewed ${completedCount} upcoming bookmarked card${completedCount === 1 ? '' : 's'} early with FSRS-6 scheduling. Their next due dates have been updated.`
-        : 'None of your bookmarked cards have upcoming scheduled reviews right now.'
-    : hasRemainingOutsideBatch
-      ? `${remainingDueOrNew} additional bookmarked card${remainingDueOrNew === 1 ? ' is' : 's are'} ready outside this batch. Let pending bookmark changes finish syncing, then reload to continue.`
-      : completedCount > 0
-        ? `You reviewed ${completedCount} bookmarked card${completedCount === 1 ? '' : 's'} with FSRS-6 scheduling. Your next due dates have been saved.`
-        : totalUpcoming > 0
-          ? 'You have no new or due cards right now. You can wait for your scheduled reviews or choose to review upcoming cards early.'
-          : 'None of your bookmarked cards are due right now. Check back when your next scheduled reviews arrive.'
+  const description = hasRemainingOutsideBatch
+    ? `${remainingDueOrNew} additional bookmarked card${remainingDueOrNew === 1 ? ' is' : 's are'} ready outside this batch. Let pending bookmark changes finish syncing, then reload to continue.`
+    : completedCount > 0
+      ? `You reviewed ${completedCount} bookmarked card${completedCount === 1 ? '' : 's'} with FSRS-6 scheduling. Your next due dates have been saved.`
+      : 'None of your bookmarked cards are due right now. Check back when your next scheduled reviews arrive.'
 
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-12 text-center space-y-6 animate-study-feedback">
@@ -345,62 +311,22 @@ export function RecallEmptyCaughtUp({
         )}
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-          {!isEarlyMode && totalUpcoming > 0 && onStartEarlyReview && (
-            <button
-              type="button"
-              disabled={isRefreshing}
-              onClick={onStartEarlyReview}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 text-white transition-colors duration-200 motion-reduce:transition-none disabled:opacity-60"
-            >
-              Review Upcoming Cards ({totalUpcoming})
-            </button>
-          )}
-          {isEarlyMode && onReturnToNormalQueue ? (
-            <button
-              type="button"
-              disabled={isRefreshing}
-              onClick={onReturnToNormalQueue}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 text-white transition-colors duration-200 motion-reduce:transition-none disabled:opacity-60"
-            >
-              {remainingDueOrNew > 0
-                ? `Return to Scheduled Queue (${remainingDueOrNew})`
-                : 'Return to Scheduled Queue'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isRefreshing}
-              aria-busy={isRefreshing || undefined}
-              onClick={onRefreshQueue}
-              className={[
-                'inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.84rem] font-medium transition-colors duration-200 motion-reduce:transition-none disabled:opacity-60',
-                !isEarlyMode && totalUpcoming > 0 && onStartEarlyReview
-                  ? 'text-ink-600 dark:text-sage-300 border border-rice-paper-400 dark:border-tea-slate-50/60 hover:border-matcha-500/70'
-                  : 'bg-matcha-500 hover:bg-matcha-600 text-white',
-              ].join(' ')}
-            >
-              {isRefreshing && <ZenPendingDot />}
-              <span>
-                {isRefreshing
-                  ? 'Checking…'
-                  : hasRemainingOutsideBatch
-                    ? 'Load Remaining Cards'
-                    : 'Check for Due Cards'}
-              </span>
-            </button>
-          )}
-          {isEarlyMode && hasRemainingOutsideBatch && (
-            <button
-              type="button"
-              disabled={isRefreshing}
-              aria-busy={isRefreshing || undefined}
-              onClick={onRefreshQueue}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.84rem] font-medium text-ink-600 dark:text-sage-300 border border-rice-paper-400 dark:border-tea-slate-50/60 hover:border-matcha-500/70 transition-colors duration-200 motion-reduce:transition-none disabled:opacity-60"
-            >
-              {isRefreshing && <ZenPendingDot />}
-              <span>{isRefreshing ? 'Loading…' : 'Load Remaining Upcoming'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isRefreshing}
+            aria-busy={isRefreshing || undefined}
+            onClick={onRefreshQueue}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-zen text-[0.84rem] font-medium bg-matcha-500 hover:bg-matcha-600 text-white transition-colors duration-200 motion-reduce:transition-none disabled:opacity-60"
+          >
+            {isRefreshing && <ZenPendingDot />}
+            <span>
+              {isRefreshing
+                ? 'Checking…'
+                : hasRemainingOutsideBatch
+                  ? 'Load Remaining Cards'
+                  : 'Check for Due Cards'}
+            </span>
+          </button>
           <StudyLink
             href={practiceHref}
             className="px-4 py-2 rounded-zen text-[0.84rem] font-medium text-ink-600 dark:text-sage-300 border border-rice-paper-400 dark:border-tea-slate-50/60 no-underline"

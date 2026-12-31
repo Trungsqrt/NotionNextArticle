@@ -7,7 +7,6 @@ import {
   type BookmarkSyncSnapshot,
 } from '../../../lib/study/bookmark-sync'
 import { listPendingBookmarkExams } from '../../../lib/study/local-progress'
-import type { RecallQueueBucket } from '../../../lib/study/services/recall-service'
 import {
   createRecallRemovalTracker,
   summarizeRecallBookmarkSync,
@@ -36,7 +35,7 @@ export interface RecallBookmarksApi {
   enqueueRemoval: (
     examId: string,
     questionId: string,
-    bucket: RecallQueueBucket
+    bucket: 'due' | 'new'
   ) => void
   /** Retries any per-exam bookmark controller currently in a failed or pending state */
   retryBookmarkSync: () => void
@@ -157,7 +156,7 @@ export function useRecallBookmarks({
   )
 
   const enqueueRemoval = useCallback(
-    (examId: string, questionId: string, bucket: RecallQueueBucket) => {
+    (examId: string, questionId: string, bucket: 'due' | 'new') => {
       removalTrackerRef.current.recordRemoval(examId, questionId, {
         bucket,
         fromCurrentSession: true,

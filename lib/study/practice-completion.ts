@@ -160,3 +160,39 @@ export function shouldShowUnansweredPrompt(params: {
     firstUnansweredIndex !== safeIndex
   )
 }
+
+/**
+ * Pure state transition for removing a confirmed-unbookmarked question from
+ * a Practice Bookmarks session without breaking navigation or progress.
+ */
+export function removeQuestionFromBookmarksList<T extends PracticeQuestionRef>(
+  questions: readonly T[],
+  currentIdx: number,
+  removedQuestionId: string
+): { questions: T[]; nextIdx: number; removed: boolean } {
+  const removedIndex = questions.findIndex((q) => q.questionId === removedQuestionId)
+  if (removedIndex === -1) {
+    return {
+      questions: [...questions],
+      nextIdx: questions.length > 0 ? Math.min(Math.max(0, currentIdx), questions.length - 1) : 0,
+      removed: false,
+    }
+  }
+
+  const nextQuestions = [
+    ...questions.slice(0, removedIndex),
+    ...questions.slice(removedIndex + 1),
+  ]
+
+  if (nextQuestions.length === 0) {
+    return { questions: [], nextIdx: 0, removed: true }
+  }
+
+  let nextIdx = currentIdx
+  if (removedIndex < currentIdx) {
+    nextIdx = currentIdx - 1
+  }
+  nextIdx = Math.min(Math.max(0, nextIdx), nextQuestions.length - 1)
+
+  return { questions: nextQuestions, nextIdx, removed: true }
+}

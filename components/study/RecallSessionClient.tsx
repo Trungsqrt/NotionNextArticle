@@ -50,26 +50,21 @@ export default function RecallSessionClient({ userId }: { userId: string }) {
   if (!session.currentItem) {
     return (
       <RecallEmptyCaughtUp
-        queueMode={session.queueMode}
         counts={session.counts}
         completedCount={session.completedCount}
         upcomingReviews={session.upcomingReviews}
-        earlyRemainingCount={session.earlyRemainingCount}
         error={session.error}
         isRefreshing={session.isRefreshing}
         practiceHref={session.practiceHref}
         bookmarkSyncSummary={session.bookmarkSyncSummary}
         onRetryBookmarkSync={session.retryBookmarkSync}
         onRefreshQueue={session.loadQueue}
-        onStartEarlyReview={session.startEarlyReview}
-        onReturnToNormalQueue={session.returnToNormalQueue}
       />
     )
   }
 
   return (
     <RecallFlashcard
-      queueMode={session.queueMode}
       item={session.currentItem}
       currentIdx={session.currentIdx}
       queueLength={session.queue.length}
@@ -83,8 +78,6 @@ export default function RecallSessionClient({ userId }: { userId: string }) {
       hasPendingUncertainFallback={session.hasPendingUncertainFallback}
       error={session.error}
       bookmarkSyncSummary={session.bookmarkSyncSummary}
-      onStartEarlyReview={session.startEarlyReview}
-      onReturnToNormalQueue={session.returnToNormalQueue}
       onToggleChoices={session.toggleChoices}
       onReveal={session.handleReveal}
       onRate={session.handleRate}

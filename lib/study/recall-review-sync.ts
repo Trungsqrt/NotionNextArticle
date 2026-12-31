@@ -616,19 +616,17 @@ export function filterPendingReviewedRecallQueue(
   const keptItems = []
   let removedDue = 0
   let removedNew = 0
-  let removedUpcoming = 0
 
   for (const item of response.items) {
     if (pendingQuestionIds.has(item.prompt.questionId)) {
       if (item.bucket === 'due') removedDue += 1
-      else if (item.bucket === 'new') removedNew += 1
-      else removedUpcoming += 1
+      else removedNew += 1
       continue
     }
     keptItems.push(item)
   }
 
-  const totalRemoved = removedDue + removedNew + removedUpcoming
+  const totalRemoved = removedDue + removedNew
   if (totalRemoved === 0) {
     return response
   }

@@ -144,8 +144,10 @@ export interface PracticeQuestionCardProps {
   isFinishing: boolean
   isSwitching: boolean
   isBookmarked: boolean
-  bookmarkSync: BookmarkSyncSnapshot
-  bookmarkFeedbackPhase: BookmarkTransientFeedbackPhase
+  bookmarkMode?: 'toggle' | 'unbookmark_only'
+  isUnbookmarking?: boolean
+  bookmarkSync?: BookmarkSyncSnapshot
+  bookmarkFeedbackPhase?: BookmarkTransientFeedbackPhase
   canGoPrevious: boolean
   canGoNext: boolean
   showFinishPractice: boolean
@@ -178,6 +180,8 @@ export default function PracticeQuestionCard({
   isFinishing,
   isSwitching,
   isBookmarked,
+  bookmarkMode = 'toggle',
+  isUnbookmarking = false,
   bookmarkSync,
   bookmarkFeedbackPhase,
   canGoPrevious,
@@ -225,60 +229,76 @@ export default function PracticeQuestionCard({
           <span>{isMulti ? 'Multi-select' : 'Single-choice'}</span>
         </div>
         <div className="flex items-center gap-2">
-          {bookmarkSync.status === 'not_synced' ? (
-            <span
-              role="status"
-              aria-live="polite"
-              title={bookmarkSync.errorMessage || 'Bookmarks not synced'}
-              className="inline-flex items-center gap-1.5 text-[0.7rem] text-[#7A4932] dark:text-[#E2BBA2] animate-study-feedback"
+          {bookmarkMode === 'unbookmark_only' ? (
+            <button
+              type="button"
+              disabled={isSwitching || isUnbookmarking || isAnyCheckInFlight}
+              aria-busy={isUnbookmarking || undefined}
+              onClick={() => onToggleBookmark(question.questionId)}
+              title="Remove this question from your bookmarks"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-zen border border-rice-paper-400/70 dark:border-tea-slate-50/60 text-xs font-medium text-ink-500 dark:text-sage-400 hover:border-earth-rust/50 hover:text-[#7A4932] dark:hover:border-rose-400/50 dark:hover:text-[#E2BBA2] transition-colors duration-150 motion-reduce:transition-none disabled:opacity-45"
             >
-              <span
-                className="inline-block w-1.5 h-1.5 rounded-full bg-earth-rust shrink-0"
-                aria-hidden="true"
-              />
-              <span>Not synced</span>
+              {isUnbookmarking && <ZenPendingDot />}
+              <span>{isUnbookmarking ? 'Removing…' : 'Unbookmark'}</span>
+            </button>
+          ) : (
+            <>
+              {bookmarkSync?.status === 'not_synced' ? (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  title={bookmarkSync?.errorMessage || 'Bookmarks not synced'}
+                  className="inline-flex items-center gap-1.5 text-[0.7rem] text-[#7A4932] dark:text-[#E2BBA2] animate-study-feedback"
+                >
+                  <span
+                    className="inline-block w-1.5 h-1.5 rounded-full bg-earth-rust shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Not synced</span>
+                  <button
+                    type="button"
+                    onClick={onRetryBookmarkSync}
+                    className="px-1.5 py-0.5 rounded-[4px] font-medium bg-rice-paper-100 dark:bg-tea-slate-300/70 text-ink-700 dark:text-sage-100 border border-earth-rust/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none"
+                  >
+                    Retry
+                  </button>
+                </span>
+              ) : (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center justify-center w-4 h-4 shrink-0"
+                >
+                  {bookmarkFeedbackPhase === 'loading' && (
+                    <>
+                      <ZenPendingDot />
+                      <span className="sr-only">Saving bookmark</span>
+                    </>
+                  )}
+                  {bookmarkFeedbackPhase === 'success' && (
+                    <>
+                      <FeedbackCheckIcon className="w-3.5 h-3.5 text-matcha-600 dark:text-matcha-400 animate-study-feedback" />
+                      <span className="sr-only">Bookmark saved</span>
+                    </>
+                  )}
+                </span>
+              )}
               <button
                 type="button"
-                onClick={onRetryBookmarkSync}
-                className="px-1.5 py-0.5 rounded-[4px] font-medium bg-rice-paper-100 dark:bg-tea-slate-300/70 text-ink-700 dark:text-sage-100 border border-earth-rust/40 hover:border-matcha-500 transition-colors duration-150 motion-reduce:transition-none"
+                disabled={isSwitching}
+                onClick={() => onToggleBookmark(question.questionId)}
+                aria-pressed={isBookmarked}
+                className={[
+                  'px-2.5 py-1 rounded-zen border text-xs font-medium transition-colors duration-150 motion-reduce:transition-none disabled:opacity-50',
+                  isBookmarked
+                    ? 'bg-matcha-100/80 dark:bg-matcha-900/40 border-matcha-400/70 text-matcha-700 dark:text-matcha-300'
+                    : 'border-rice-paper-400/70 dark:border-tea-slate-50/60 text-ink-500 dark:text-sage-400',
+                ].join(' ')}
               >
-                Retry
+                {isBookmarked ? '★ Bookmarked' : '☆ Bookmark'}
               </button>
-            </span>
-          ) : (
-            <span
-              role="status"
-              aria-live="polite"
-              className="inline-flex items-center justify-center w-4 h-4 shrink-0"
-            >
-              {bookmarkFeedbackPhase === 'loading' && (
-                <>
-                  <ZenPendingDot />
-                  <span className="sr-only">Saving bookmark</span>
-                </>
-              )}
-              {bookmarkFeedbackPhase === 'success' && (
-                <>
-                  <FeedbackCheckIcon className="w-3.5 h-3.5 text-matcha-600 dark:text-matcha-400 animate-study-feedback" />
-                  <span className="sr-only">Bookmark saved</span>
-                </>
-              )}
-            </span>
+            </>
           )}
-          <button
-            type="button"
-            disabled={isSwitching}
-            onClick={() => onToggleBookmark(question.questionId)}
-            aria-pressed={isBookmarked}
-            className={[
-              'px-2.5 py-1 rounded-zen border text-xs font-medium transition-colors duration-150 motion-reduce:transition-none disabled:opacity-50',
-              isBookmarked
-                ? 'bg-matcha-100/80 dark:bg-matcha-900/40 border-matcha-400/70 text-matcha-700 dark:text-matcha-300'
-                : 'border-rice-paper-400/70 dark:border-tea-slate-50/60 text-ink-500 dark:text-sage-400',
-            ].join(' ')}
-          >
-            {isBookmarked ? '★ Bookmarked' : '☆ Bookmark'}
-          </button>
         </div>
       </div>
 

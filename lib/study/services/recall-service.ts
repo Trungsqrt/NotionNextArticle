@@ -226,13 +226,9 @@ export async function reconcileCardStateForQuestion(
   )
 }
 
-export type RecallQueueMode = 'normal' | 'early'
-
-export type RecallQueueBucket = 'due' | 'new' | 'upcoming'
-
 export interface RecallQueueItem {
   prompt: StudyQuestionPrompt
-  bucket: RecallQueueBucket
+  bucket: 'due' | 'new'
   revision: number
   state: string
   reps: number
@@ -250,7 +246,6 @@ export interface RecallUpcomingReviews {
 }
 
 export interface RecallQueueResponse {
-  mode?: RecallQueueMode
   items: RecallQueueItem[]
   dueCount: number
   newCount: number
@@ -297,7 +292,6 @@ export async function getRecallQueue(
   options?: {
     examId?: string
     limit?: number
-    mode?: RecallQueueMode
     nowIso?: string
     bookmarkedQuestionIds?: readonly string[]
     expectedUserId?: string
@@ -306,7 +300,6 @@ export async function getRecallQueue(
   }
 ): Promise<RecallQueueResponse> {
   verifyExpectedRecallUser(userId, options?.expectedUserId)
-  const queueMode: RecallQueueMode = options?.mode === 'early' ? 'early' : 'normal'
   const nowIso = options?.nowIso || new Date().toISOString()
   const nowMs = Date.parse(nowIso)
   const limit = Math.min(Math.max(options?.limit ?? 20, 1), 100)
@@ -331,7 +324,6 @@ export async function getRecallQueue(
   const bookmarkedSet = normalizeBookmarkedIds(rawBookmarkedIds)
   if (bookmarkedSet.size === 0) {
     return {
-      mode: queueMode,
       items: [],
       dueCount: 0,
       newCount: 0,
@@ -372,7 +364,6 @@ export async function getRecallQueue(
 
   if (exams.length === 0) {
     return {
-      mode: queueMode,
       items: [],
       dueCount: 0,
       newCount: 0,
@@ -413,7 +404,6 @@ export async function getRecallQueue(
 
   const dueEntries: Array<{ question: StudyQuestion; state: FsrsCardState; dueMs: number }> = []
   const newEntries: Array<{ question: StudyQuestion }> = []
-  const upcomingEntries: Array<{ question: StudyQuestion; state: FsrsCardState; dueMs: number }> = []
 
   for (const q of bookmarkedQuestions) {
     const st = stateByQuestion.get(q.questionId)
@@ -427,55 +417,19 @@ export async function getRecallQueue(
           dueEntries.push({ question: q, state: st, dueMs })
         } else {
           upcomingReviews[bucket] += 1
-          upcomingEntries.push({ question: q, state: st, dueMs })
         }
       }
     }
   }
 
-  const items: RecallQueueItem[] = []
-
-  if (queueMode === 'early') {
-    // Voluntary early-review queue: ONLY previously reviewed bookmarked cards whose due date
-    // is strictly in the future, ordered earliest due date first.
-    upcomingEntries.sort((a, b) => a.dueMs - b.dueMs)
-    const selectedUpcoming = upcomingEntries.slice(0, limit)
-
-    for (const entry of selectedUpcoming) {
-      const ratingPreviews = await previewAllRatings({
-        cardId: entry.question.questionId,
-        current: entry.state.card,
-        nowIso,
-      })
-      items.push({
-        prompt: toQuestionPrompt(entry.question),
-        bucket: 'upcoming',
-        revision: entry.state.revision,
-        state: entry.state.card.state,
-        reps: entry.state.card.reps,
-        lapses: entry.state.card.lapses,
-        due: entry.state.due,
-        ratingPreviews,
-      })
-    }
-
-    return {
-      mode: 'early',
-      items,
-      dueCount: dueEntries.length,
-      newCount: newEntries.length,
-      totalAvailable: upcomingEntries.length,
-      bookmarkedCount: bookmarkedQuestions.length,
-      upcomingReviews,
-    }
-  }
-
-  // Normal scheduled queue: due cards ordered earliest due first, followed by bookmarked new cards
+  // Due cards ordered earliest due first, followed by bookmarked new cards
   dueEntries.sort((a, b) => a.dueMs - b.dueMs)
 
   const selectedDue = dueEntries.slice(0, limit)
   const remainingSlots = Math.max(0, limit - selectedDue.length)
   const selectedNew = newEntries.slice(0, remainingSlots)
+
+  const items: RecallQueueItem[] = []
 
   for (const entry of selectedDue) {
     const ratingPreviews = await previewAllRatings({
@@ -515,7 +469,6 @@ export async function getRecallQueue(
   }
 
   return {
-    mode: 'normal',
     items,
     dueCount: dueEntries.length,
     newCount: newEntries.length,
